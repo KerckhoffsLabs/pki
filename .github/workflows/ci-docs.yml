@@ -1,7 +1,7 @@
 name: Docs CI
 
-# Run only when the Markdown docs, the lint config, the tool pins, this workflow or its lockfile
-# change.
+# Pushes to main run only when the Markdown docs, the lint config, the tool pins, this workflow or
+# its lockfile change. Pull requests always run, so that its job can be a required status check.
 on:
   push:
     branches: [main]
@@ -13,12 +13,6 @@ on:
       - '.github/workflows/actions.lock'
   pull_request:
     branches: [main]
-    paths:
-      - '**/*.md'
-      - '.markdownlint-cli2.yaml'
-      - 'mise.toml'
-      - '.github/workflows/ci-docs.yml'
-      - '.github/workflows/actions.lock'
   workflow_dispatch:
 
 concurrency:

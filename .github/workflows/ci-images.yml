@@ -1,6 +1,7 @@
 name: CI
 
-# Run only when an image, this workflow or its lockfile changes.
+# Pushes to main run only when an image, this workflow or its lockfile changes. Pull requests always
+# run, so that its jobs can be required status checks.
 on:
   push:
     branches: [main]
@@ -10,10 +11,6 @@ on:
       - '.github/workflows/actions.lock'
   pull_request:
     branches: [main]
-    paths:
-      - 'images/**'
-      - '.github/workflows/ci-images.yml'
-      - '.github/workflows/actions.lock'
   workflow_dispatch:
 
 # Cancel superseded runs for the same ref on pull requests (a new push obsoletes the

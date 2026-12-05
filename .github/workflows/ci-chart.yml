@@ -1,6 +1,7 @@
 name: Chart CI
 
-# Run only when the chart, the tool pins, this workflow or its lockfile change.
+# Pushes to main run only when the chart, the tool pins, this workflow or its lockfile change. Pull
+# requests always run, so that its jobs can be required status checks.
 on:
   push:
     branches: [main]
@@ -12,12 +13,6 @@ on:
       - '.github/workflows/actions.lock'
   pull_request:
     branches: [main]
-    paths:
-      - 'helm/**'
-      - 'mise.toml'
-      - '.github/scripts/install-tools.sh'
-      - '.github/workflows/ci-chart.yml'
-      - '.github/workflows/actions.lock'
   workflow_dispatch:
 
 # Cancel superseded runs for the same ref on pull requests; always let every push to main run to
