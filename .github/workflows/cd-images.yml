@@ -11,7 +11,7 @@ on:
 # job fails on one that already exists.
 #
 # images/intune-mock is deliberately not published: it's a test double that accepts any challenge,
-# built only by ci-images.yml and, locally, into minikube.
+# built only by ci-images.yml and, locally, by docs/local-development.md.
 #
 # Token permissions are declared per job, each granting only what that job needs.
 

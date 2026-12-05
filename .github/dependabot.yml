@@ -59,4 +59,4 @@ updates:
 # - markdownlint-cli2: mise.toml and the image digest in ci-docs.yml.
 # - helm-unittest: its version in ci-chart.yml and CONTRIBUTING.md.
 # - The other local tools in mise.toml (step, step-kms-plugin, aws-cli, scepclient).
-# - The images in docs/dev/*.yaml (PostgreSQL, Floci) and the versions named in the docs.
+# - The Floci image in docs/dev/compose.yaml (tag and digest) and the versions named in the docs.

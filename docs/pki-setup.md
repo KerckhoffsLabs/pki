@@ -41,13 +41,11 @@ export AWS_REGION=eu-west-1
 export AWS_PROFILE=pki-admin          # or any other way you authenticate the AWS CLI
 ```
 
-**Local development** (Floci on minikube; see [local-development.md](local-development.md)):
+**Local development** (Floci; see [local-development.md](local-development.md)), with the file that
+guide creates, in `~/step-ca-local` instead of `~/step-ca-pki`:
 
 ```bash
-kubectl port-forward svc/floci 4566:4566 &
-export AWS_REGION=us-east-1
-export AWS_ENDPOINT_URL=http://localhost:4566
-export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
+. ~/step-ca-local/floci.env
 ```
 
 `step` and `step-kms-plugin` use the AWS SDK, so they follow the same variables as the `aws` CLI.

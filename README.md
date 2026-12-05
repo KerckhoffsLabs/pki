@@ -10,8 +10,8 @@ Kubernetes with its keys in AWS KMS and its data in PostgreSQL. Optionally, Micr
 Intune-managed devices get certificates from it over SCEP, through the
 [scep-intune](https://github.com/KerckhoffsLabs/scep-intune) bridge.
 
-The same Helm charts run locally on minikube, with an AWS KMS emulator and an Intune mock, and in
-production on AWS; only the values differ.
+The same Helm charts run in production on AWS and locally, on an AWS account emulated by Floci
+(EKS, KMS, RDS) with an Intune mock; only the values differ.
 
 ```text
 admins, services ──HTTPS──▶ step-ca ──▶ AWS KMS (CA keys: sign only, never exported)
@@ -32,8 +32,8 @@ Read in this order:
 2. [pki-setup.md](docs/pki-setup.md): the one-time creation of the CA's keys (in KMS) and
    certificates. It's used by both environment guides.
 3. One of the environment guides:
-   - [local-development.md](docs/local-development.md): everything on minikube, with Postgres and a
-     local AWS KMS emulator (Floci);
+   - [local-development.md](docs/local-development.md): the production setup on your machine, on an
+     AWS account emulated by Floci (EKS, KMS, RDS, ECR);
    - [production-aws.md](docs/production-aws.md): EKS, AWS KMS and RDS for PostgreSQL.
 4. [administration.md](docs/administration.md): managing admins and provisioners on a running CA.
 5. [intune.md](docs/intune.md), if Intune-managed devices need certificates: SCEP enrollment
@@ -60,7 +60,7 @@ helm/
   step-intune/    Helm chart for the bridge
                   each with values-local.yaml and values-production.example.yaml
 docs/             the guides above
-  dev/            local PostgreSQL, Floci (AWS KMS emulator) and Intune mock manifests
+  dev/            Floci (AWS emulator) Compose file and Intune mock manifest
 .github/          CI for images, charts and docs; release of images and charts to GHCR
 mise.toml         CLI tools used by the docs and chart tests
 ```

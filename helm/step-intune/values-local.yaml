@@ -1,19 +1,20 @@
-# Values for local development on minikube, with the Intune mock instead of Microsoft.
+# Values for local development on Floci's EKS cluster, with the Intune mock instead of Microsoft.
 # See docs/local-development.md. No secrets here: they're in the Secrets that guide creates.
 
 image:
-  repository: step-intune
+  # Built locally and pushed to Floci's ECR, which the cluster pulls this name from.
+  repository: 000000000000.dkr.ecr.us-east-1.amazonaws.com/step-intune
   tag: dev
-  # Built into minikube with `minikube image build`; never pulled.
-  pullPolicy: Never
+  # The dev tag is pushed again after every rebuild.
+  pullPolicy: Always
 
 intune:
   # The mock accepts any tenant and client; these are placeholders.
   tenantId: 00000000-0000-0000-0000-000000000000
   clientId: 00000000-0000-0000-0000-000000000000
   # The Intune mock from docs/dev/intune-mock.yaml. resourceUrl and appId stay at their defaults.
-  authorityHost: https://intune-mock.default.svc:8443/
-  graphUrl: https://intune-mock.default.svc:8443/
+  authorityHost: https://intune-mock.step-ca.svc:8443/
+  graphUrl: https://intune-mock.step-ca.svc:8443/
 
 secrets:
   existingSecret: step-intune-secrets
@@ -24,7 +25,7 @@ tls:
 # Only step-ca may call /validate and /notify (mTLS): its root, and one of its dnsNames.
 clientAuth:
   caConfigMap: step-ca-certs
-  dnsNames: [step-ca.default.svc]
+  dnsNames: [step-ca.step-ca.svc]
 
 # The mock's certificate is issued by the local CA: trust its root (the step-ca chart's ConfigMap).
 extraCACerts:

@@ -10,9 +10,10 @@ This guide deploys step-ca on Amazon EKS with:
 Everything is in one AWS account. The KMS keys are multi-Region so they can be replicated for
 disaster recovery.
 
-> This guide hasn't been run end to end against AWS yet; the local guide has. Expect to adjust
-> details on the first run. Step 7 is there to catch permission mistakes the local emulator can't
-> show.
+> This guide hasn't been run against AWS yet. Steps 1 to 4 run as written in the local guide
+> ([local-development.md](local-development.md)), against an emulated AWS account (Floci) that
+> enforces IAM and key policies; steps 6 and 7 run there with local values. Expect to adjust details
+> on the first run on AWS: the load balancer, real IAM and CloudTrail haven't been exercised.
 
 ## Prerequisites
 
@@ -295,7 +296,8 @@ step certificate verify test.crt --roots $PKI/root_ca.crt && echo OK
 ```
 
 Then confirm in CloudTrail that the signature was made **by the step-ca role, with the intermediate
-key**. Locally, the emulator doesn't check permissions, so this is where IAM mistakes show up:
+key**. The local emulator enforces the same policies but records no CloudTrail events, so this is
+where AWS itself confirms them:
 
 ```bash
 aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=Sign \
