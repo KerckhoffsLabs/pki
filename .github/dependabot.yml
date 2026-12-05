@@ -57,6 +57,6 @@ updates:
 # - helm and kubeconform: mise.toml and the versions and sha256 hashes in
 #   .github/scripts/install-tools.sh (the script fails if the two drift).
 # - markdownlint-cli2: mise.toml and the image digest in ci-docs.yml.
-# - helm-unittest: its version in ci-chart.yml and README.md.
+# - helm-unittest: its version in ci-chart.yml and CONTRIBUTING.md.
 # - The other local tools in mise.toml (step, step-kms-plugin, aws-cli, scepclient).
 # - The images in docs/dev/*.yaml (PostgreSQL, Floci) and the versions named in the docs.
