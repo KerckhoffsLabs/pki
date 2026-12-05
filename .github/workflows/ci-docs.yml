@@ -45,4 +45,4 @@ jobs:
         run: |
           docker run --rm --network none -v "$GITHUB_WORKSPACE:/workdir:ro" -w /workdir \
             davidanson/markdownlint-cli2:v0.24.0@sha256:70ead7c0352d22d04bbe612cd96b54ec591538d8f4626cafe391bb2ecf3639ca \
-            "docs/*.md" README.md SECURITY.md
+            "docs/*.md" README.md SECURITY.md CONTRIBUTING.md
