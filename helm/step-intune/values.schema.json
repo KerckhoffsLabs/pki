@@ -1,0 +1,68 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["image", "intune", "secrets", "tls"],
+  "properties": {
+    "image": {
+      "type": "object",
+      "required": ["repository"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string"}
+      }
+    },
+    "replicaCount": {"type": "integer", "minimum": 1},
+    "intune": {
+      "type": "object",
+      "properties": {
+        "tenantId": {"type": "string"},
+        "clientId": {"type": "string"},
+        "callerInfo": {"type": "string", "minLength": 1},
+        "authorityHost": {"type": "string", "pattern": "^(https://.+)?$"},
+        "graphUrl": {"type": "string", "pattern": "^(https://.+)?$"},
+        "resourceUrl": {"type": "string", "pattern": "^(https://.+)?$"},
+        "appId": {"type": "string"}
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "properties": {
+        "existingSecret": {"type": "string"},
+        "clientSecretKey": {"type": "string", "minLength": 1},
+        "validateSecretKey": {"type": "string", "minLength": 1},
+        "notifySecretKey": {"type": "string", "minLength": 1}
+      }
+    },
+    "tls": {
+      "type": "object",
+      "properties": {"existingSecret": {"type": "string"}}
+    },
+    "clientAuth": {
+      "type": "object",
+      "properties": {
+        "caConfigMap": {"type": "string"},
+        "caKey": {"type": "string", "minLength": 1},
+        "dnsNames": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "extraCACerts": {
+      "type": "object",
+      "properties": {"configMap": {"type": "string"}, "key": {"type": "string", "minLength": 1}}
+    },
+    "logging": {
+      "type": "object",
+      "properties": {
+        "format": {"type": "string", "enum": ["json", "text"]},
+        "level": {"type": "string", "enum": ["debug", "info", "warn", "error"]}
+      }
+    },
+    "service": {
+      "type": "object",
+      "properties": {"port": {"type": "integer", "minimum": 1, "maximum": 65535}}
+    },
+    "podDisruptionBudget": {
+      "type": "object",
+      "properties": {"minAvailable": {"type": ["integer", "string"]}}
+    }
+  }
+}

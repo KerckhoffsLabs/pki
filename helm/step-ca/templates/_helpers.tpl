@@ -1,0 +1,86 @@
+{{- define "step-ca.name" -}}
+{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "step-ca.fullname" -}}
+{{- if .Values.fullnameOverride }}
+{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
+{{- else }}
+{{- $name := default .Chart.Name .Values.nameOverride }}
+{{- if contains $name .Release.Name }}
+{{- .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- else }}
+{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "step-ca.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "step-ca.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{- define "step-ca.labels" -}}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+{{ include "step-ca.selectorLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{- define "step-ca.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create }}
+{{- default (include "step-ca.fullname" .) .Values.serviceAccount.name }}
+{{- else }}
+{{- default "default" .Values.serviceAccount.name }}
+{{- end }}
+{{- end }}
+
+{{- define "step-ca.certsConfigMap" -}}
+{{- default (printf "%s-certs" (include "step-ca.fullname" .)) .Values.certificates.existingConfigMap }}
+{{- end }}
+
+{{/* PostgreSQL DSN without the password; step-ca's pgx driver reads PGPASSWORD from the environment. */}}
+{{- define "step-ca.dataSource" -}}
+{{- $db := .Values.db -}}
+{{- $dsn := printf "postgresql://%s@%s:%d/?sslmode=%s" $db.user $db.host (int $db.port) $db.sslMode -}}
+{{- if $db.sslRootCert.configMap -}}
+{{- $dsn = printf "%s&sslrootcert=/etc/step-ca/db-ca/%s" $dsn $db.sslRootCert.key -}}
+{{- end -}}
+{{- $dsn -}}
+{{- end }}
+
+{{/* Fails when a certificate is missing and no existing ConfigMap provides them. */}}
+{{- define "step-ca.validate" -}}
+{{- if and (has .Values.db.sslMode (list "verify-ca" "verify-full")) (not .Values.db.sslRootCert.configMap) (not .Values.db.sslRootCert.systemRoots) }}
+{{- fail (printf "db.sslMode %s needs the CA that signed the database certificate: set db.sslRootCert.configMap (for RDS, the RDS CA bundle), or db.sslRootCert.systemRoots=true if it chains to a public CA" .Values.db.sslMode) }}
+{{- end }}
+{{- if and .Values.scep.enabled (not .Values.scep.raKey.existingSecret) }}
+{{- fail "scep.raKey.existingSecret is required with scep.enabled: the Secret holding the SCEP RA key (docs/intune.md)" }}
+{{- end }}
+{{- if not .Values.certificates.existingConfigMap }}
+{{- if not .Values.certificates.root }}
+{{- fail "certificates.root is required (PEM of the root CA) unless certificates.existingConfigMap is set" }}
+{{- end }}
+{{- if not .Values.certificates.intermediate }}
+{{- fail "certificates.intermediate is required (PEM of the intermediate CA) unless certificates.existingConfigMap is set" }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "step-ca.caJson" -}}
+{{- $config := dict
+  "root" "/etc/step-ca/certs/root_ca.crt"
+  "crt" "/etc/step-ca/certs/intermediate_ca.crt"
+  "key" .Values.kms.intermediateKey
+  "address" ":9000"
+  "dnsNames" .Values.ca.dnsNames
+  "logger" (dict "format" .Values.ca.logFormat)
+  "kms" (dict "type" "awskms" "uri" (printf "awskms:region=%s" .Values.kms.region))
+  "db" (dict "type" "postgresql" "dataSource" (include "step-ca.dataSource" .) "database" .Values.db.database)
+  "authority" (dict "enableAdmin" true "provisioners" (list .Values.bootstrapAdmin.provisioner))
+-}}
+{{- if .Values.scep.enabled }}
+{{- $_ := set $config "insecureAddress" ":9080" }}
+{{- end }}
+{{- toPrettyJson $config }}
+{{- end }}

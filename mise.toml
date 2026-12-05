@@ -1,0 +1,12 @@
+# CLI tools used by the docs and chart tests. Install with `mise install`.
+# CI installs helm and kubeconform from their official releases (.github/scripts/install-tools.sh)
+# and markdownlint-cli2 from its official image (ci-docs.yml): keep those versions in step with these.
+[tools]
+helm = "4.3.1"
+step = "0.31.0"
+"ubi:smallstep/step-kms-plugin" = "0.17.0"
+aws-cli = "2.40.0"
+kubeconform = "0.8.0"
+markdownlint-cli2 = "0.24.0"
+# SCEP test client for the local Intune walkthrough (docs/local-development.md).
+"ubi:micromdm/scep" = { version = "2.3.0", matching = "scepclient", exe = "scepclient" }

@@ -1,0 +1,7 @@
+apiVersion: v2
+name: step-intune
+description: scep-intune, the bridge that validates step-ca SCEP enrollments against Microsoft Intune
+type: application
+version: 0.1.0
+# The scep-intune commit built by images/step-intune.
+appVersion: "e5f9700"

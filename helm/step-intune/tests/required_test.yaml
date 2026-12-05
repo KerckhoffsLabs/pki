@@ -1,0 +1,27 @@
+suite: required values
+templates:
+  - templates/configmap.yaml
+values:
+  - values/minimal.yaml
+tests:
+  - it: requires image.tag
+    set: {image.tag: ""}
+    asserts: [{failedTemplate: {errorPattern: 'image.tag is required'}}]
+  - it: requires intune.tenantId
+    set: {intune.tenantId: ""}
+    asserts: [{failedTemplate: {errorPattern: 'intune.tenantId is required'}}]
+  - it: requires intune.clientId
+    set: {intune.clientId: ""}
+    asserts: [{failedTemplate: {errorPattern: 'intune.clientId is required'}}]
+  - it: requires the secrets Secret
+    set: {secrets.existingSecret: ""}
+    asserts: [{failedTemplate: {errorPattern: 'secrets.existingSecret is required'}}]
+  - it: requires the TLS Secret
+    set: {tls.existingSecret: ""}
+    asserts: [{failedTemplate: {errorPattern: 'tls.existingSecret is required'}}]
+  - it: rejects a plain-HTTP Microsoft endpoint
+    set: {intune.authorityHost: "http://login.example"}
+    asserts: [{failedTemplate: {errorPattern: 'authorityHost'}}]
+  - it: rejects an unknown log level
+    set: {logging.level: trace}
+    asserts: [{failedTemplate: {errorPattern: 'level'}}]

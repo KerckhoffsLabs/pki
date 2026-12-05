@@ -1,0 +1,37 @@
+# Values for local development on minikube. See docs/local-development.md.
+# No secrets here: the database password and the dummy AWS credentials live in Secrets created by
+# docs/dev/postgres.yaml and docs/dev/floci.yaml. The PKI outputs (certificates, key URI, admin
+# provisioner) are passed with --set-file / --set on the command line.
+
+image:
+  repository: step-ca
+  tag: dev
+  # Built into minikube with `minikube image build`; never pulled.
+  pullPolicy: Never
+
+ca:
+  dnsNames:
+    - localhost
+    - step-ca
+    - step-ca.default.svc
+    - step-ca.default.svc.cluster.local
+  logFormat: text
+
+kms:
+  region: us-east-1
+  endpointUrl: http://floci.default.svc.cluster.local:4566
+  credentialsSecret: aws-dummy
+
+db:
+  host: postgres.default.svc.cluster.local
+  sslMode: disable
+  passwordSecret:
+    name: postgres-secret
+    key: POSTGRES_PASSWORD
+
+# SCEP for the Intune walkthrough (docs/local-development.md, "SCEP with the Intune mock").
+# Uncomment `enabled` when you get there, not before: it needs the RA key Secret.
+scep:
+  # enabled: true
+  raKey:
+    existingSecret: step-ca-scep-ra

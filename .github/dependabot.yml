@@ -1,0 +1,62 @@
+version: 2
+
+# A cooldown lets a fresh release show its defects before it is adopted. It also delays security
+# fixes that ship without an advisory, which Dependabot cannot tell apart from an ordinary bump. Both
+# ecosystems below wait a week: github-actions doesn't support a shorter wait for patch releases,
+# and the base images' updates are digest changes of `latest`, which have no semver level.
+#
+# Each ecosystem has two groups. Without `applies-to`, a group covers version updates only and every
+# security update arrives in a pull request of its own: one group takes the weekly bump, the other
+# whatever security opens.
+updates:
+  # Workflows reference actions by tag and pin them in .github/workflows/actions.lock, which the
+  # organization's "Require lockfile" policy enforces. A bump that leaves the lockfile behind is
+  # blocked until it is regenerated: run `gh actions-lock` on the pull request's branch.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        applies-to: version-updates
+        patterns: ["*"]
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci"
+
+  # The Chainguard base images, referenced as `latest` and pinned by digest in each Dockerfile:
+  # Dependabot moves the digest to the image `latest` points at now. Keep the build and runtime
+  # stages of the three images on the same digests; the group bumps them together.
+  - package-ecosystem: docker
+    directories:
+      - /images/step-ca
+      - /images/step-intune
+      - /images/intune-mock
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      images:
+        applies-to: version-updates
+        patterns: ["*"]
+      images-security:
+        applies-to: security-updates
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(deps)"
+
+# Not tracked by Dependabot, so bumped by hand:
+# - step-ca, step-kms-plugin and scep-intune: the version and commit ARGs in images/*/Dockerfile
+#   (then appVersion in helm/*/Chart.yaml). The Go toolchain comes from the base image's packages
+#   (`apk add go-1.27`).
+# - helm and kubeconform: mise.toml and the versions and sha256 hashes in
+#   .github/scripts/install-tools.sh (the script fails if the two drift).
+# - markdownlint-cli2: mise.toml and the image digest in ci-docs.yml.
+# - helm-unittest: its version in ci-chart.yml and README.md.
+# - The other local tools in mise.toml (step, step-kms-plugin, aws-cli, scepclient).
+# - The images in docs/dev/*.yaml (PostgreSQL, Floci) and the versions named in the docs.

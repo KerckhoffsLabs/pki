@@ -1,0 +1,80 @@
+# Example values for production on AWS (EKS + AWS KMS + RDS for PostgreSQL).
+# Copy this file, replace every placeholder, and follow docs/production-aws.md.
+# No secrets here: the database password is in the Secret named in db.passwordSecret, and step-ca
+# gets AWS access from its IAM role (EKS Pod Identity), not from keys.
+
+# The chart published by a release already points at that release's image: leave this out.
+# Only when installing from a checkout of the repository (helm/step-ca), uncomment and set it:
+# image:
+#   repository: ghcr.io/OWNER/REPO/step-ca
+#   tag: "X.Y.Z"   # a released tag of this repository
+
+# Only if the GHCR package is private (see docs/production-aws.md, step 5).
+# imagePullSecrets:
+#   - name: ghcr-pull
+
+ca:
+  # Every name clients use to reach the CA. Add the public name if you make it internet-facing.
+  dnsNames:
+    - ca.internal.example.com
+
+kms:
+  region: eu-west-1
+  # intermediateKey is passed on the command line: --set kms.intermediateKey="awskms:key-id=mrk-..."
+  # No endpointUrl and no credentialsSecret in production.
+
+db:
+  host: stepca.abcdefghijkl.eu-west-1.rds.amazonaws.com
+  port: 5432
+  database: stepca
+  user: stepca
+  sslMode: verify-full
+  sslRootCert:
+    configMap: rds-ca-bundle
+    key: ca.pem
+  passwordSecret:
+    name: step-ca-db
+    key: password
+
+serviceAccount:
+  create: true
+  # With EKS Pod Identity no annotation is needed. For IRSA instead:
+  # annotations:
+  #   eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/step-ca
+
+service:
+  type: LoadBalancer
+  port: 443
+  annotations:
+    # AWS Load Balancer Controller: a Network Load Balancer passing TCP straight to step-ca,
+    # which terminates TLS itself.
+    service.beta.kubernetes.io/aws-load-balancer-type: external
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+    # internal = reachable only inside the VPC. See docs/production-aws.md before changing it.
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internal
+
+# SCEP for Microsoft Intune (docs/intune.md). Leave it out if you don't use Intune.
+# scep:
+#   enabled: true
+#   raKey:
+#     existingSecret: step-ca-scep-ra   # synced from AWS Secrets Manager
+#   service:
+#     type: LoadBalancer
+#     # The NLB terminates TLS with an ACM certificate and forwards plain HTTP to step-ca's SCEP
+#     # listener, which serves only /scep and /crl: the admin API isn't reachable through it.
+#     port: 443
+#     annotations:
+#       service.beta.kubernetes.io/aws-load-balancer-type: external
+#       service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+#       # internet-facing for devices anywhere; internal for devices on the network or VPN.
+#       service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+#       service.beta.kubernetes.io/aws-load-balancer-ssl-cert: arn:aws:acm:eu-west-1:123456789012:certificate/...
+#       service.beta.kubernetes.io/aws-load-balancer-ssl-ports: "443"
+#       service.beta.kubernetes.io/aws-load-balancer-ssl-negotiation-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi

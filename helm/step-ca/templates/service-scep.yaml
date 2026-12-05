@@ -1,0 +1,29 @@
+{{- if .Values.scep.enabled }}
+# Exposes only step-ca's plain-HTTP listener, which serves /scep/... and /crl and nothing else.
+# It's the only Service to publish to devices on the internet; the admin API stays on the main one.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "step-ca.fullname" . }}-scep
+  labels:
+    {{- include "step-ca.labels" . | nindent 4 }}
+  {{- with .Values.scep.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.scep.service.type }}
+  selector:
+    {{- include "step-ca.selectorLabels" . | nindent 4 }}
+  {{- if eq .Values.scep.service.type "LoadBalancer" }}
+  {{- with .Values.scep.service.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- end }}
+  ports:
+    - name: http
+      port: {{ .Values.scep.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

@@ -1,0 +1,96 @@
+# Floci: a local AWS emulator, used here only for its KMS API so step-ca signs through the same
+# AWS KMS code path as in production. Local development only. See docs/local-development.md.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aws-dummy
+type: Opaque
+stringData:
+  # Floci accepts any credentials. These are not real AWS keys.
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: floci-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: floci
+spec:
+  serviceName: floci
+  replicas: 1
+  selector:
+    matchLabels: { app: floci }
+  template:
+    metadata:
+      labels: { app: floci }
+    spec:
+      # A Service named "floci" would inject FLOCI_PORT=tcp://..., which Floci reads as its own setting.
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: floci
+          image: floci/floci:2.4.0
+          ports:
+            - name: http
+              containerPort: 4566
+          env:
+            - name: FLOCI_PORT
+              value: "4566"
+            - name: FLOCI_BASE_URL
+              value: http://floci.default.svc.cluster.local:4566
+            - name: FLOCI_DEFAULT_REGION
+              value: us-east-1
+            # Keep KMS keys on the volume so they survive restarts.
+            - name: FLOCI_STORAGE_MODE
+              value: persistent
+            - name: FLOCI_STORAGE_PERSISTENT_PATH
+              value: /app/data
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          # Same timeouts as Floci's own Helm chart; the 1s default flaps under load.
+          readinessProbe:
+            httpGet: { path: /_floci/health, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: { path: /_floci/health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: floci-data
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: floci
+spec:
+  selector: { app: floci }
+  ports:
+    - name: http
+      port: 4566
+      targetPort: http

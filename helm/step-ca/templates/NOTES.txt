@@ -1,0 +1,17 @@
+step-ca is starting as {{ include "step-ca.fullname" . }} in namespace {{ .Release.Namespace }}.
+
+Reach it from your machine:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "step-ca.fullname" . }} 9443:{{ .Values.service.port }}
+  step ca bootstrap --ca-url https://localhost:9443 --fingerprint "$(step certificate fingerprint root_ca.crt)"
+
+First start: the "{{ .Values.bootstrapAdmin.provisioner.name }}" provisioner is moved into the database and becomes
+the super admin "step". See docs/administration.md.
+{{- if .Values.scep.enabled }}
+
+SCEP is on. Devices enroll through svc/{{ include "step-ca.fullname" . }}-scep (HTTP listener: /scep and /crl only).
+Create the SCEP provisioner with the mounted RA key:
+  --scep-decrypter-key-uri "softkms:path=/etc/step-ca/scep/{{ .Values.scep.raKey.key }}"
+then restart step-ca, which registers /scep/<provisioner> only at startup:
+  kubectl -n {{ .Release.Namespace }} rollout restart deployment/{{ include "step-ca.fullname" . }}
+See docs/intune.md.
+{{- end }}

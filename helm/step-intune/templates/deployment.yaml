@@ -1,0 +1,146 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "step-intune.fullname" . }}
+  labels:
+    {{- include "step-intune.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "step-intune.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "step-intune.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      # The bridge never talks to the Kubernetes API.
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        # chainguard "nonroot" user; the image names it, Kubernetes needs the number.
+        runAsUser: 65532
+        runAsGroup: 65532
+        # Group of the mounted TLS key, so the non-root user can read it.
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: step-intune
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: https
+              containerPort: 8443
+              protocol: TCP
+          env:
+            - name: INTUNE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: {{ .Values.secrets.clientSecretKey }}
+            - name: SCEP_VALIDATE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: {{ .Values.secrets.validateSecretKey }}
+            - name: SCEP_NOTIFY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: {{ .Values.secrets.notifySecretKey }}
+            {{- if .Values.extraCACerts.configMap }}
+            # Added to the image's public CAs (SSL_CERT_FILE keeps its default).
+            - name: SSL_CERT_DIR
+              value: /etc/step-intune/ca
+            {{- end }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: https
+              scheme: HTTPS
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: https
+              scheme: HTTPS
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: config
+              mountPath: /etc/scep
+              readOnly: true
+            - name: tls
+              mountPath: /etc/step-intune/tls
+              readOnly: true
+            {{- if .Values.clientAuth.caConfigMap }}
+            - name: client-ca
+              mountPath: /etc/step-intune/client-ca
+              readOnly: true
+            {{- end }}
+            {{- if .Values.extraCACerts.configMap }}
+            - name: extra-ca
+              mountPath: /etc/step-intune/ca
+              readOnly: true
+            {{- end }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "step-intune.fullname" . }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.tls.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- with .Values.clientAuth.caConfigMap }}
+        # step-ca's root, to verify step-ca's client certificate (mTLS).
+        - name: client-ca
+          configMap:
+            name: {{ . }}
+            items:
+              - key: {{ $.Values.clientAuth.caKey }}
+                path: ca.crt
+        {{- end }}
+        {{- with .Values.extraCACerts.configMap }}
+        - name: extra-ca
+          configMap:
+            name: {{ . }}
+            items:
+              - key: {{ $.Values.extraCACerts.key }}
+                path: ca.crt
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

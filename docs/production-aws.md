@@ -1,0 +1,390 @@
+# Production on AWS
+
+This guide deploys step-ca on Amazon EKS with:
+
+- the CA's private keys generated in and held by **AWS KMS**, never exportable;
+- **Amazon RDS for PostgreSQL** as the database, reached over verified TLS;
+- AWS access through an **IAM role for the pod** (EKS Pod Identity), with no static keys;
+- an **internal Network Load Balancer** passing TLS straight to step-ca.
+
+Everything is in one AWS account. The KMS keys are multi-Region so they can be replicated for
+disaster recovery.
+
+> This guide hasn't been run end to end against AWS yet; the local guide has. Expect to adjust
+> details on the first run. Step 7 is there to catch permission mistakes the local emulator can't
+> show.
+
+## Prerequisites
+
+In AWS:
+
+- An EKS cluster with:
+  - the **EKS Pod Identity Agent** add-on (`aws eks create-addon --cluster-name $CLUSTER --addon-name eks-pod-identity-agent`);
+  - the **AWS Load Balancer Controller** installed.
+- An **RDS for PostgreSQL** instance (PostgreSQL 16 or later) whose security group accepts port
+  5432 from the cluster's nodes or pods.
+- **AWS CloudTrail** enabled (it is by default for management events, which include KMS `Sign`).
+
+On the operator workstation:
+
+- `kubectl` and `helm` pointing at the cluster;
+- `aws`, `step`, `step-kms-plugin` (`mise install` from the repository root);
+- `jq`, `openssl`, `psql` (or run `psql` in a pod, as shown in step 4).
+
+Set these variables; the commands below use them:
+
+```bash
+export AWS_REGION=eu-west-1
+export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+export CLUSTER=my-eks-cluster
+export NAMESPACE=step-ca
+kubectl create namespace $NAMESPACE
+```
+
+## 1. Create the PKI in AWS KMS
+
+Follow [pki-setup.md](pki-setup.md) with real AWS credentials (no `AWS_ENDPOINT_URL`). Choose the key
+types, the root source (path A or B) and the lifetimes there. Keep `ROOT_KEY_ID` (path A),
+`INT_KEY_ID` and `INT_KEY_URI` in your shell, and the output files at hand.
+
+```bash
+INT_KEY_ARN=$(aws kms describe-key --key-id "$INT_KEY_ID" --query KeyMetadata.Arn --output text)
+ROOT_KEY_ARN=$(aws kms describe-key --key-id "$ROOT_KEY_ID" --query KeyMetadata.Arn --output text)  # path A
+```
+
+## 2. IAM role for step-ca (EKS Pod Identity)
+
+Trust policy, letting EKS Pod Identity hand the role to pods:
+
+```bash
+cat > step-ca-trust.json <<'EOF'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {"Service": "pods.eks.amazonaws.com"},
+      "Action": ["sts:AssumeRole", "sts:TagSession"]
+    }
+  ]
+}
+EOF
+aws iam create-role --role-name step-ca --assume-role-policy-document file://step-ca-trust.json
+```
+
+Permissions, limited to the intermediate key. They take effect because the key policies in step 3
+keep AWS's default statement that lets IAM policies grant access to the key:
+
+```bash
+cat > step-ca-kms.json <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["kms:Sign", "kms:GetPublicKey"],
+      "Resource": "${INT_KEY_ARN}"
+    }
+  ]
+}
+EOF
+aws iam put-role-policy --role-name step-ca --policy-name step-ca-kms --policy-document file://step-ca-kms.json
+```
+
+Bind the role to the chart's ServiceAccount. The chart names it after the Helm release; this guide
+installs the release as `step-ca`, so the ServiceAccount is `step-ca`. Use your release name here if
+it differs:
+
+```bash
+aws eks create-pod-identity-association --cluster-name $CLUSTER \
+  --namespace $NAMESPACE --service-account step-ca \
+  --role-arn arn:aws:iam::${ACCOUNT_ID}:role/step-ca
+```
+
+To use IRSA instead, give the role an OIDC trust policy and set
+`serviceAccount.annotations."eks.amazonaws.com/role-arn"` in your values.
+
+## 3. Key policies
+
+Key policies are the KMS-side control. Both keep AWS's default statement (`EnableIamPolicies`), which
+lets IAM policies in this account grant access to the key. That's what makes the step-ca role's
+policy from step 2 work, and it keeps your administrators' IAM access to the keys. Without it, only
+principals named in the key policy could use the key, and a mistake could lock everyone out.
+
+The intermediate key also names the step-ca role explicitly, limited to signing and reading the
+public key:
+
+```bash
+cat > intermediate-key-policy.json <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "EnableIamPolicies",
+      "Effect": "Allow",
+      "Principal": {"AWS": "arn:aws:iam::${ACCOUNT_ID}:root"},
+      "Action": "kms:*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "StepCaSigns",
+      "Effect": "Allow",
+      "Principal": {"AWS": "arn:aws:iam::${ACCOUNT_ID}:role/step-ca"},
+      "Action": ["kms:Sign", "kms:GetPublicKey"],
+      "Resource": "*"
+    }
+  ]
+}
+EOF
+aws kms put-key-policy --key-id "$INT_KEY_ID" --policy-name default --policy file://intermediate-key-policy.json
+```
+
+The root key (path A) explicitly denies the step-ca role everything. An explicit deny wins over any
+IAM policy, so step-ca can never use the root, even if someone later grants it too much:
+
+```bash
+cat > root-key-policy.json <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "EnableIamPolicies",
+      "Effect": "Allow",
+      "Principal": {"AWS": "arn:aws:iam::${ACCOUNT_ID}:root"},
+      "Action": "kms:*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "NeverStepCa",
+      "Effect": "Deny",
+      "Principal": {"AWS": "arn:aws:iam::${ACCOUNT_ID}:role/step-ca"},
+      "Action": "kms:*",
+      "Resource": "*"
+    }
+  ]
+}
+EOF
+aws kms put-key-policy --key-id "$ROOT_KEY_ID" --policy-name default --policy file://root-key-policy.json
+aws kms disable-key --key-id "$ROOT_KEY_ID"
+```
+
+KMS checks that every principal in a key policy exists, which is why the step-ca role is created
+first (step 2).
+
+## 4. Database on RDS
+
+Create a dedicated role and database. Connect as the RDS master user, for example from a throwaway
+pod inside the cluster:
+
+```bash
+RDS_HOST=stepca.abcdefghijkl.eu-west-1.rds.amazonaws.com
+kubectl -n $NAMESPACE run psql --rm -it --image=postgres:18 --restart=Never -- \
+  psql "host=$RDS_HOST user=postgres dbname=postgres sslmode=require"
+```
+
+```sql
+CREATE ROLE stepca LOGIN PASSWORD 'choose-a-long-random-password';
+GRANT stepca TO postgres;
+CREATE DATABASE stepca OWNER stepca;
+```
+
+The `GRANT` is needed because the RDS master user isn't a real superuser: since PostgreSQL 16 it
+must be a member of a role to create a database owned by it. Replace `postgres` with your master
+user's name if it differs.
+
+step-ca creates its own tables on first start.
+
+Store the password in a Secret. Use a leading space or `read -s` so it doesn't land in your shell
+history:
+
+```bash
+read -rs DB_PASSWORD
+kubectl -n $NAMESPACE create secret generic step-ca-db --from-literal=password="$DB_PASSWORD"
+unset DB_PASSWORD
+```
+
+Give step-ca the RDS certificate authorities so it can verify the database's certificate
+(`sslmode=verify-full`). The step-ca image is minimal and doesn't contain them:
+
+```bash
+curl -fsSo rds-ca.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
+kubectl -n $NAMESPACE create configmap rds-ca-bundle --from-file=ca.pem=rds-ca.pem
+```
+
+If you manage the password elsewhere (for example an RDS-managed password in Secrets Manager, synced
+by External Secrets into `step-ca-db`), only the Secret's name and key matter to the chart.
+
+## 5. Image pull secret (private GHCR package only)
+
+Skip this if the image is public. Otherwise, with a GitHub token that has `read:packages`:
+
+```bash
+kubectl -n $NAMESPACE create secret docker-registry ghcr-pull \
+  --docker-server=ghcr.io --docker-username=GITHUB_USER --docker-password="$GHCR_TOKEN"
+```
+
+and uncomment `imagePullSecrets` in your values.
+
+## 6. Install step-ca
+
+Every release (`v*` tag) publishes the chart to GHCR with the same version as the images, already
+pointing at that release's step-ca image. Install it from there:
+
+```bash
+CHART=oci://ghcr.io/<owner>/<repo>/charts/step-ca
+CHART_VERSION=X.Y.Z    # the release version, without "v"
+```
+
+and use `"$CHART" --version "$CHART_VERSION"` instead of `helm/step-ca` in the commands below. If the
+package is private, log in first: `helm registry login ghcr.io` with a token that has
+`read:packages`. Installing from a checkout of this repository (`helm/step-ca`) works too; then set
+`image.repository` and `image.tag` yourself.
+
+Copy `helm/step-ca/values-production.example.yaml` to your own values file and replace the
+placeholders:
+
+- `image.repository` and `image.tag` (only when installing from a checkout);
+- `ca.dnsNames`;
+- `kms.region`;
+- `db.host`.
+
+Then install it:
+
+```bash
+PKI=~/step-ca-pki
+helm install step-ca helm/step-ca -n $NAMESPACE -f my-values.yaml \
+  --set-file certificates.root=$PKI/root_ca.crt \
+  --set-file certificates.intermediate=$PKI/intermediate_ca.crt \
+  --set kms.intermediateKey="$INT_KEY_URI" \
+  --set-json bootstrapAdmin.provisioner="$(cat $PKI/admin-provisioner.json)"
+kubectl -n $NAMESPACE rollout status deployment/step-ca
+kubectl -n $NAMESPACE logs deployment/step-ca | grep -E "Migrated|super admin|Serving"
+```
+
+The logs should show the `admin` provisioner being migrated, the super admin `step` being created,
+and step-ca serving HTTPS.
+
+Create a DNS record for each name in `ca.dnsNames`, pointing at the load balancer:
+
+```bash
+kubectl -n $NAMESPACE get service step-ca -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
+```
+
+## 7. Verify
+
+First check that EKS injected the pod's AWS credentials (a projected `eks-pod-identity-token`
+volume):
+
+```bash
+kubectl -n $NAMESPACE get pod -l app.kubernetes.io/name=step-ca -o yaml | grep -c eks-pod-identity-token
+```
+
+A count of 0 means the Pod Identity association doesn't match the namespace and ServiceAccount
+(step 2), so step-ca can't reach KMS.
+
+From a machine that can reach the load balancer (inside the VPC, for an internal one) or through
+`kubectl port-forward`:
+
+```bash
+export STEPPATH=~/.step-prod
+step ca bootstrap --ca-url https://ca.internal.example.com \
+  --fingerprint "$(step certificate fingerprint $PKI/root_ca.crt)"
+step ca health
+step ca certificate test.example.com test.crt test.key --provisioner admin
+step certificate verify test.crt --roots $PKI/root_ca.crt && echo OK
+```
+
+Then confirm in CloudTrail that the signature was made **by the step-ca role, with the intermediate
+key**. Locally, the emulator doesn't check permissions, so this is where IAM mistakes show up:
+
+```bash
+aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=Sign \
+  --max-results 5 --query 'Events[].CloudTrailEvent' --output text \
+  | jq -r '[.userIdentity.arn, .requestParameters.keyId, .errorCode // "ok"] | @tsv'
+```
+
+You should see `assumed-role/step-ca/...`, the intermediate key, and `ok`. CloudTrail can take a few
+minutes to show events. Then add named admins: see [administration.md](administration.md).
+
+## Exposure: internal or internet-facing
+
+The example values create an **internal** NLB, reachable only from inside the VPC (and networks
+connected to it). That's the safe default.
+
+**Intune devices enrolling over SCEP don't need this.** They use a separate, SCEP-only endpoint
+that can be internet-facing while the CA stays internal ([intune.md](intune.md)).
+
+Other clients may need the CA itself from the internet, for example ACME clients outside the VPC.
+In that case:
+
+1. Change `service.beta.kubernetes.io/aws-load-balancer-scheme` to `internet-facing`.
+2. Add the public DNS name to `ca.dnsNames`.
+3. Restrict who can connect, where you can, with
+   `service.beta.kubernetes.io/load-balancer-source-ranges` or the NLB's security group.
+4. `helm upgrade`.
+
+Know the trade-off: **the admin API is served on the same port**. Once the CA is internet-facing,
+anyone can reach the endpoints that add and remove provisioners and admins. They're protected only
+by admin credentials. If you go public:
+
+- **Remove the bootstrap `admin` provisioner and the `step` admin before exposing the CA**
+  ([administration.md](administration.md#replace-the-default-admin)). Every JWK provisioner's
+  encrypted private key is published on the CA's public `/provisioners` endpoint, so anyone can
+  download it and try to guess its password offline.
+- Give admins strong credentials: an OIDC provisioner backed by your identity provider is better
+  than JWK passwords. Any JWK provisioner that stays needs a long random password.
+- Consider a second, internal deployment for administration.
+
+Don't put an HTTP Ingress or a TLS-terminating load balancer in front of the main `step-ca`
+Service. ACME and admin login rely on step-ca terminating TLS itself. (The SCEP-only Service is
+different: its load balancer terminates TLS, see [intune.md](intune.md).)
+
+## Database password rotation
+
+step-ca reads the password from the `step-ca-db` Secret when the pod starts. After changing it in
+RDS and in the Secret, restart the pod:
+
+```bash
+kubectl -n $NAMESPACE rollout restart deployment/step-ca
+```
+
+## Upgrades
+
+To change values or move to a new image tag:
+
+```bash
+helm upgrade step-ca helm/step-ca -n $NAMESPACE --reset-then-reuse-values -f my-values.yaml
+```
+
+`--reset-then-reuse-values` keeps the values you set at install time (certificates, key URI,
+bootstrap provisioner) while picking up new defaults from a newer chart version.
+
+The pod restarts automatically when values change `ca.json` or the chart's certificates ConfigMap.
+It does **not** restart when something the chart only references changes:
+`certificates.existingConfigMap`, `rds-ca-bundle`, or the `step-ca-db` password. After changing one
+of those, run `kubectl -n $NAMESPACE rollout restart deployment/step-ca`. To renew the intermediate
+certificate, see [pki-setup.md](pki-setup.md#renewing-the-intermediate).
+
+## Optional: disaster recovery in a second region
+
+The keys are multi-Region, so a replica of the intermediate key can exist in another region. Its
+key ID is the same; only the region differs.
+
+```bash
+DR_REGION=eu-central-1
+aws kms replicate-key --key-id "$INT_KEY_ID" --replica-region $DR_REGION \
+  --policy file://intermediate-key-policy.json
+```
+
+Allow the step-ca role to use the replica too, by adding its ARN to `step-ca-kms.json` and running
+`put-role-policy` again:
+
+```text
+"Resource": ["<INT_KEY_ARN>", "arn:aws:kms:<DR_REGION>:<ACCOUNT_ID>:key/<INT_KEY_ID>"]
+```
+
+A step-ca deployment in that region uses the same certificates, the same `INT_KEY_URI`, and
+`kms.region: <DR_REGION>`. Certificates it issues chain to the same root.
+
+Replicate the root key only if root ceremonies must be possible from the second region. The
+database, the EKS cluster and DNS failover are outside the scope of this guide.

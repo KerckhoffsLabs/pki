@@ -1,0 +1,36 @@
+# Values for local development on minikube, with the Intune mock instead of Microsoft.
+# See docs/local-development.md. No secrets here: they're in the Secrets that guide creates.
+
+image:
+  repository: step-intune
+  tag: dev
+  # Built into minikube with `minikube image build`; never pulled.
+  pullPolicy: Never
+
+intune:
+  # The mock accepts any tenant and client; these are placeholders.
+  tenantId: 00000000-0000-0000-0000-000000000000
+  clientId: 00000000-0000-0000-0000-000000000000
+  # The Intune mock from docs/dev/intune-mock.yaml. resourceUrl and appId stay at their defaults.
+  authorityHost: https://intune-mock.default.svc:8443/
+  graphUrl: https://intune-mock.default.svc:8443/
+
+secrets:
+  existingSecret: step-intune-secrets
+
+tls:
+  existingSecret: step-intune-tls
+
+# Only step-ca may call /validate and /notify (mTLS): its root, and one of its dnsNames.
+clientAuth:
+  caConfigMap: step-ca-certs
+  dnsNames: [step-ca.default.svc]
+
+# The mock's certificate is issued by the local CA: trust its root (the step-ca chart's ConfigMap).
+extraCACerts:
+  configMap: step-ca-certs
+  key: root_ca.crt
+
+logging:
+  format: text
+  level: debug

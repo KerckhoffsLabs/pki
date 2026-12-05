@@ -1,0 +1,88 @@
+# Default values for step-intune, the scep-intune bridge. See docs/intune.md.
+# Required values have no default; `helm install` fails with a message naming any that are missing.
+#
+# step-ca calls the bridge's /validate and /notify webhooks for each SCEP enrollment; the bridge
+# asks Intune whether the device's challenge is valid and reports the result. Only step-ca talks to
+# it, so its Service is internal.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/OWNER/REPO/step-intune
+  # Required. A tag published by this repository's CD workflow (the release version without "v").
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# The bridge keeps no state; use 2 or more in production.
+replicaCount: 1
+
+intune:
+  # Required. Entra ID tenant (directory) ID.
+  tenantId: ""
+  # Required. Application (client) ID of the Entra app registration.
+  clientId: ""
+  callerInfo: step-ca-scep
+  # Microsoft endpoints. Leave empty for the commercial cloud. Set them for another Microsoft cloud,
+  # or, locally, to the Intune mock (values-local.yaml). Never point production at the mock.
+  authorityHost: ""
+  graphUrl: ""
+  resourceUrl: ""
+  appId: ""
+
+# Required. Existing Secret with the bridge's three secrets, read into its environment.
+secrets:
+  existingSecret: ""
+  # Key names in that Secret.
+  clientSecretKey: INTUNE_CLIENT_SECRET
+  # Printed by `step ca provisioner webhook add` for the SCEPCHALLENGE and NOTIFYING webhooks.
+  validateSecretKey: SCEP_VALIDATE_SECRET
+  notifySecretKey: SCEP_NOTIFY_SECRET
+
+# Required. Existing kubernetes.io/tls Secret with the bridge's certificate, issued by step-ca for
+# the Service's name (e.g. step-intune.<namespace>.svc). step-ca requires HTTPS for webhooks.
+# The bridge reloads it within a minute or two of a renewal (e.g. by cert-manager); no restart.
+tls:
+  existingSecret: ""
+
+# Recommended. Mutual TLS: /validate and /notify then answer only step-ca, which presents its own
+# TLS certificate when it calls them; any other client gets 403. A second check next to the webhook
+# secrets. /healthz stays open to the health probes. Set both values, or neither.
+clientAuth:
+  # ConfigMap with step-ca's root certificate: the step-ca chart's <release>-certs (e.g. step-ca-certs).
+  caConfigMap: ""
+  caKey: root_ca.crt
+  # One or more of step-ca's ca.dnsNames, e.g. [step-ca.<namespace>.svc]. Required with caConfigMap:
+  # the CA alone would also admit every certificate it issues, enrolled devices' included.
+  dnsNames: []
+
+# Optional. ConfigMap with extra CA certificates (PEM) the bridge trusts for its outgoing calls, on
+# top of the image's public CAs. Only needed locally, so the bridge trusts the Intune mock.
+extraCACerts:
+  configMap: ""
+  key: root_ca.crt
+
+logging:
+  format: json
+  level: info
+
+service:
+  port: 443
+
+# Created only when replicaCount is more than 1.
+podDisruptionBudget:
+  minAvailable: 1
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 128Mi
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,0 +1,261 @@
+# PKI setup
+
+This is the one-time procedure that creates the CA's keys and certificates. It's the same for local
+development and production; only the AWS endpoint and credentials differ.
+
+It produces four things, which you pass to the Helm chart:
+
+| Output | What it is | Secret? |
+| --- | --- | --- |
+| `root_ca.crt` | Root CA certificate (PEM) | No |
+| `intermediate_ca.crt` | Intermediate CA certificate (PEM) | No |
+| `$INT_KEY_URI` | KMS URI of the intermediate key, e.g. `awskms:key-id=mrk-…` | No |
+| `admin-provisioner.json` | The first admin provisioner (public key + password-encrypted private key) | No, but keep its **password** in your password manager |
+
+The CA's private keys are created inside AWS KMS and never leave it. Run this from an operator
+workstation, not from the cluster: the step-ca image has no `step` CLI, and creating a root is a
+deliberate act.
+
+## Before you start
+
+You need `aws`, `step` and `step-kms-plugin` (0.17.0, the same version as in the step-ca image), plus
+`jq` and `openssl` from your system's package manager. The repository's `mise.toml` pins the first
+three:
+
+```bash
+mise install
+```
+
+Work in an empty directory outside the repository, so nothing ends up in Git:
+
+```bash
+mkdir -p ~/step-ca-pki && cd ~/step-ca-pki
+```
+
+Point the AWS CLI and `step` at the right KMS.
+
+**Production** (real AWS KMS), with credentials for the role allowed to create and use the keys:
+
+```bash
+export AWS_REGION=eu-west-1
+export AWS_PROFILE=pki-admin          # or any other way you authenticate the AWS CLI
+```
+
+**Local development** (Floci on minikube; see [local-development.md](local-development.md)):
+
+```bash
+kubectl port-forward svc/floci 4566:4566 &
+export AWS_REGION=us-east-1
+export AWS_ENDPOINT_URL=http://localhost:4566
+export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
+```
+
+`step` and `step-kms-plugin` use the AWS SDK, so they follow the same variables as the `aws` CLI.
+
+## 1. Choose the key types, root source and lifetimes
+
+These choices can't be changed once the keys and certificates exist. Set them as variables; the
+rest of the procedure uses them.
+
+```bash
+CA_NAME="Example Corp"
+
+# Key types. One of: ECC_NIST_P256, ECC_NIST_P384, RSA_2048, RSA_3072, RSA_4096.
+KEY_SPEC_ROOT=ECC_NIST_P256
+KEY_SPEC_INT=ECC_NIST_P256
+
+# Lifetimes, as hours (h). Examples: 20 years = 175200h, 10 years = 87600h, 5 years = 43800h.
+ROOT_NOT_AFTER=175200h
+INT_NOT_AFTER=43800h
+
+KMS="awskms:region=$AWS_REGION"
+```
+
+How to choose:
+
+- **Key type.**
+  - **ECDSA P-256** is step-ca's default: small certificates and fast signatures.
+  - **RSA is required for Microsoft Intune**, for both the root and the intermediate: Windows and
+    Intune can't verify ECDSA CA signatures. Choose `RSA_2048` (or larger) for both if Intune
+    devices will ever get certificates from this CA ([intune.md](intune.md)); it can't be changed
+    later without a new PKI. RSA is also the choice when old devices only understand RSA.
+  - Otherwise, the root and intermediate can use different types.
+- **Root source.**
+  - **Path A** creates a new root in KMS. Every client must be given this new root to trust it.
+  - **Path B** has an existing root (for example AD CS or an offline root) sign the intermediate,
+    so clients that already trust that root trust this CA too.
+- **Lifetimes.** The intermediate's lifetime is how often you'll repeat the
+  [renewal](#renewing-the-intermediate) step with the root. Leaf certificate lifetimes are set
+  per provisioner later, not here.
+
+## 2. Create the KMS keys
+
+All keys are created as **multi-Region** keys so they can be replicated to a second region for
+disaster recovery (see [production-aws.md](production-aws.md#optional-disaster-recovery-in-a-second-region)).
+
+Intermediate key (both paths):
+
+```bash
+INT_KEY_ID=$(aws kms create-key --key-spec "$KEY_SPEC_INT" --key-usage SIGN_VERIFY --multi-region \
+  --description "$CA_NAME intermediate CA" --query KeyMetadata.KeyId --output text)
+aws kms create-alias --alias-name alias/step-ca-intermediate --target-key-id "$INT_KEY_ID"
+INT_KEY_URI="awskms:key-id=$INT_KEY_ID"
+echo "$INT_KEY_URI"
+```
+
+Root key (path A only):
+
+```bash
+ROOT_KEY_ID=$(aws kms create-key --key-spec "$KEY_SPEC_ROOT" --key-usage SIGN_VERIFY --multi-region \
+  --description "$CA_NAME root CA" --query KeyMetadata.KeyId --output text)
+aws kms create-alias --alias-name alias/step-ca-root --target-key-id "$ROOT_KEY_ID"
+```
+
+Write both IDs down; you need them for renewals and for the key policies.
+
+## 3A. Path A: new self-signed root
+
+Create the root certificate, signed by the root key in KMS:
+
+```bash
+step certificate create "$CA_NAME Root CA" root_ca.crt \
+  --profile root-ca \
+  --kms "$KMS" --key "awskms:key-id=$ROOT_KEY_ID" \
+  --not-after "$ROOT_NOT_AFTER"
+```
+
+Create the intermediate certificate for the intermediate key, signed by the root key:
+
+```bash
+step certificate create "$CA_NAME Intermediate CA" intermediate_ca.crt \
+  --profile intermediate-ca \
+  --ca root_ca.crt --ca-kms "$KMS" --ca-key "awskms:key-id=$ROOT_KEY_ID" \
+  --kms "$KMS" --key "$INT_KEY_URI" \
+  --not-after "$INT_NOT_AFTER"
+```
+
+## 3B. Path B: intermediate signed by an existing root
+
+Create a certificate signing request (CSR) signed by the intermediate key in KMS:
+
+```bash
+step certificate create "$CA_NAME Intermediate CA" intermediate.csr \
+  --csr --kms "$KMS" --key "$INT_KEY_URI"
+```
+
+Give `intermediate.csr` to whoever runs the existing root. They must issue an **intermediate CA**
+certificate: CA:TRUE, path length 0, key usage Certificate Sign and CRL Sign, with the lifetime you
+chose. Bring back:
+
+- the signed certificate, saved as `intermediate_ca.crt` (PEM);
+- the existing root certificate, saved as `root_ca.crt` (PEM).
+
+If there are certificates between the root and your intermediate, append them to
+`intermediate_ca.crt` after the intermediate itself.
+
+Convert from DER if needed:
+
+```bash
+step certificate format intermediate_ca.der > intermediate_ca.crt
+```
+
+## 4. Check the certificates
+
+```bash
+step certificate verify intermediate_ca.crt --roots root_ca.crt && echo OK
+step certificate inspect intermediate_ca.crt --short
+```
+
+The intermediate must chain to the root and show the key type you chose. Also confirm the
+certificate holds the KMS key, so step-ca can sign with it:
+
+```bash
+aws kms get-public-key --key-id "$INT_KEY_ID" --query PublicKey --output text \
+  | openssl base64 -d -A | openssl pkey -pubin -inform DER -outform PEM > kms_pub.pem
+step certificate key intermediate_ca.crt > cert_pub.pem
+cmp kms_pub.pem cert_pub.pem && echo "key matches"
+```
+
+## 5. Create the bootstrap admin provisioner
+
+step-ca runs with remote administration on. On its first start it needs one JWK provisioner to make
+the first super admin (named `step`). Without one it would ask for a password interactively, which
+a pod can't answer. Create it here:
+
+```bash
+step crypto jwk create admin.pub.json admin.key.json --kty EC --curve P-256 --use sig
+```
+
+`step` asks for a password. **Use a long random password** (for example
+`openssl rand -base64 24`) and store it in your password manager. It's how admins log in to the CA
+until you add named admins, and it's never stored in the cluster.
+
+It must be strong because the *encrypted* private key isn't secret: step-ca publishes every JWK
+provisioner's `encryptedKey` on its public `/provisioners` endpoint. Anyone who can reach the CA can
+download it and try to guess the password offline, and guessing it gives them super admin rights and
+the power to issue any certificate. Once named admins exist, remove this provisioner
+([administration.md](administration.md#replace-the-default-admin)).
+
+Combine the public key and the encrypted private key into the provisioner the chart expects:
+
+```bash
+jq -n --argjson key "$(cat admin.pub.json)" \
+      --arg enc "$(step crypto jose format < admin.key.json)" \
+      '{type: "JWK", name: "admin", key: $key, encryptedKey: $enc}' > admin-provisioner.json
+shred -u admin.key.json
+```
+
+`encryptedKey` is encrypted with your password, so `admin-provisioner.json` is safe to pass to Helm.
+
+## 6. Hand the outputs to Helm
+
+```bash
+helm install step-ca helm/step-ca -f <your values file> \
+  --set-file certificates.root=root_ca.crt \
+  --set-file certificates.intermediate=intermediate_ca.crt \
+  --set kms.intermediateKey="$INT_KEY_URI" \
+  --set-json bootstrapAdmin.provisioner="$(cat admin-provisioner.json)"
+```
+
+The environment guides show the full command:
+[local-development.md](local-development.md) and [production-aws.md](production-aws.md).
+
+Keep `root_ca.crt`, `intermediate_ca.crt`, `admin-provisioner.json` and the key IDs somewhere safe
+(they're not secret, but you need them for upgrades). Clients get `root_ca.crt` to trust the CA.
+
+## Protect the root key (path A, production)
+
+After this ceremony, nothing needs the root key until the next renewal. Disable it:
+
+```bash
+aws kms disable-key --key-id "$ROOT_KEY_ID"
+```
+
+Re-enable it (`aws kms enable-key`) only for a renewal. The key policies in
+[production-aws.md](production-aws.md#3-key-policies) also make sure step-ca itself can never use it.
+
+## Renewing the intermediate
+
+Do this well before `intermediate_ca.crt` expires:
+
+```bash
+step certificate inspect intermediate_ca.crt --short   # shows "to:" (expiry)
+```
+
+1. Set the variables from step 1 again, plus `ROOT_KEY_ID` and `INT_KEY_ID`/`INT_KEY_URI`.
+2. Path A: `aws kms enable-key --key-id "$ROOT_KEY_ID"`, re-run the intermediate command from
+   step 3A (same key, new certificate), then disable the root key again.
+   Path B: re-run the CSR command from step 3B and have the existing root sign it again.
+3. Run the checks in step 4.
+4. Roll it out. Add `-n <namespace>` if the release isn't in your current namespace (in
+   production: `-n $NAMESPACE`). The pod restarts by itself because the certificate changed:
+
+   ```bash
+   helm upgrade step-ca helm/step-ca --reset-then-reuse-values \
+     --set-file certificates.intermediate=intermediate_ca.crt
+   ```
+
+   If the certificates come from your own ConfigMap (`certificates.existingConfigMap`), update that
+   ConfigMap instead and restart: `kubectl rollout restart deployment/step-ca`.
+
+Certificates already issued stay valid: they chain to the same root and were signed by the same key.

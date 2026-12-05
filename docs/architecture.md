@@ -1,0 +1,130 @@
+# Architecture
+
+This repository runs [step-ca](https://smallstep.com/docs/step-ca/) as a private certificate
+authority on Kubernetes. The same Helm chart is used locally on minikube and in production on AWS;
+only the values differ.
+
+## The pieces
+
+```text
+                      ┌─────────────────── Kubernetes namespace ───────────────────┐
+ admins and clients ─▶│ Service :443 (TLS passed through) ──▶ step-ca pod (:9000)  │
+ (step CLI, ACME,     │                                         │       │          │
+  SCEP, ...)          │   ca.json        ConfigMap, read-only ──┤       │          │
+                      │   root + intermediate certs  ConfigMap ─┘       │          │
+                      └─────────────────────────────────────────────────┼──────────┘
+                                        KMS Sign / GetPublicKey │       │ SQL
+                                ┌───────────────────────────────┴─┐ ┌───┴──────────────────────┐
+                 local:         │ Floci (AWS emulator) on minikube│ │ Postgres StatefulSet     │
+                 production:    │ AWS KMS, via the pod's IAM role │ │ RDS for PostgreSQL (TLS) │
+                                └─────────────────────────────────┘ └──────────────────────────┘
+```
+
+- **step-ca** (`images/step-ca`) is a minimal, static image: the `step-ca` binary and
+  `step-kms-plugin`, running as a non-root user with a read-only filesystem. It has no shell and no
+  `step` CLI.
+- **The CA's private keys** are in AWS KMS (Floci locally). step-ca never sees them; it asks KMS to
+  sign. The root key is only used during setup and renewals.
+- **The database** (PostgreSQL) holds everything that changes at runtime: provisioners, admins,
+  issued certificates and ACME state.
+- **The Service** passes TLS straight through. step-ca terminates TLS itself, which ACME and admin
+  login need.
+- **For Microsoft Intune (optional)**, two more pieces, described in [intune.md](intune.md):
+  - a second Service, `step-ca-scep`, publishing only step-ca's plain-HTTP listener, which serves
+    `/scep/...` and `/crl` and never the admin API. Devices enroll through it, from the internet if
+    needed, while the main Service stays internal;
+  - the **scep-intune bridge** (`images/step-intune`, chart `helm/step-intune`), which step-ca calls
+    over HTTPS to have Intune validate each enrollment.
+
+## Where configuration lives
+
+| What | Where | Changed by |
+| --- | --- | --- |
+| Addresses, DNS names, KMS and database settings | `ca.json`, rendered by the chart into a ConfigMap | `helm upgrade` |
+| Root and intermediate certificates (public) | ConfigMap from chart values | `helm upgrade` (e.g. intermediate renewal) |
+| Private keys | AWS KMS | the one-time [PKI setup](pki-setup.md) |
+| Provisioners and admins | PostgreSQL | admins, at runtime ([administration.md](administration.md)) |
+| Database password | Kubernetes Secret, given to step-ca as `PGPASSWORD` | you, outside the chart |
+| SCEP RA key (Intune only) | AWS Secrets Manager, synced to a Kubernetes Secret mounted read-only into step-ca | you, outside the chart ([intune.md](intune.md)) |
+| Bridge secrets (Intune only) | Kubernetes Secret: Entra client secret, webhook secrets | you, outside the chart |
+| AWS access | IAM role through EKS Pod Identity (dummy keys locally) | AWS IAM |
+
+`ca.json` contains no secrets. That's why it can be a ConfigMap, and why the chart works the same
+with plain Helm or a GitOps tool.
+
+**Remote administration is always on.** On its first start, step-ca moves the bootstrap `admin`
+provisioner from `ca.json` into the database and creates the super admin `step`. From then on, the
+database is the source of truth for provisioners and admins; the copy in `ca.json` is ignored.
+
+**Which clients can get certificates depends only on the provisioners** an admin configures (JWK,
+ACME, OIDC, SCEP, ...). The chart doesn't assume any.
+
+## Design rules
+
+Any change to the chart or the guides must keep these true. Breaking one is a defect even if
+everything else works.
+
+- **No CA private key ever exists outside KMS**, in production or locally (locally, "KMS" is Floci,
+  so the keys stay inside the emulator). No `step ca init` with file keys, no exported keys.
+- **The SCEP RA key is the one private key outside KMS, by design.** AWS KMS can't decrypt what
+  SCEP devices send, so this key can't be in it. It isn't a CA key (it can't issue certificates),
+  it lives in AWS Secrets Manager and a mounted Kubernetes Secret, and never in Git, Helm values or
+  the database. No other key may follow it out of KMS. Why and how: [intune.md](intune.md).
+- **No secret in Git, in a ConfigMap or in Helm values.** That covers the database password, AWS
+  credentials and admin provisioner passwords. Secrets live in Kubernetes Secrets (or come from the
+  pod's IAM role) and are only referenced by the chart.
+- **step-ca never needs an interactive prompt to start.** That's why `ca.json` always carries the
+  bootstrap admin provisioner.
+- **Local works the way production works.** Local development must not depend on anything that
+  can't exist in production (file keys, a different `ca.json` layout, a code path production doesn't
+  use). The environments differ only in values.
+
+## Scope
+
+Covered here: the step-ca chart, the one-time PKI setup, local development on minikube, production
+on AWS (EKS, KMS, RDS) in one account, and SCEP enrollment for Microsoft Intune (the step-intune
+chart, [intune.md](intune.md)).
+
+Not covered (yet):
+
+- **Creating the AWS infrastructure** (VPC, EKS, RDS, load balancer controller) with Terraform, CDK
+  or similar. The production guide lists what must exist and only scripts the CA-specific pieces:
+  KMS keys, the IAM role and policies, and the database and user.
+- **High availability.** The chart accepts `replicaCount` greater than 1 and step-ca keeps its state
+  in PostgreSQL, but only one replica has been tested.
+- **SSH certificates.**
+
+## Local versus production
+
+| | Local (minikube) | Production (AWS) |
+| --- | --- | --- |
+| KMS | Floci, reached through `AWS_ENDPOINT_URL` | AWS KMS |
+| AWS credentials | Dummy keys in a Secret | EKS Pod Identity role |
+| Database | Postgres StatefulSet, no TLS | RDS for PostgreSQL, `verify-full` TLS |
+| Exposure | `kubectl port-forward` | Internal NLB (internet-facing optional) |
+| Image | Built into minikube (`step-ca:dev`) | `ghcr.io/<owner>/<repo>/step-ca:<version>` |
+| Intune (optional) | Intune mock (`docs/dev/intune-mock.yaml`) | Entra ID and Intune |
+| SCEP RA key | Secret created with `kubectl` | Secrets Manager, synced by External Secrets |
+| Bridge certificate | Issued by hand from the local CA | cert-manager with step-issuer, from step-ca |
+
+### Why Floci
+
+step-ca's AWS KMS support has no setting for a custom endpoint, but the AWS SDK it uses reads the
+standard `AWS_ENDPOINT_URL` variable. Pointing step-ca at a local emulator therefore changes nothing
+in `ca.json`.
+
+The emulator must support how step-ca signs: it sends KMS an already-hashed message
+(`MessageType=DIGEST`).
+
+- **moto** doesn't implement that.
+- **LocalStack** requires an account and auth token for every image since March 2026.
+- **Floci** (MIT-licensed) supports it for ECDSA and RSA keys, and can persist its state to a
+  volume.
+
+### Known differences
+
+- **Floci doesn't enforce IAM policies or KMS grants.** A permission mistake that would fail on AWS
+  works locally. The production guide's verification step checks the real permissions through
+  CloudTrail.
+- Locally, the database connection isn't encrypted and the credentials are fixed test values.
+- `minikube delete` destroys the local CA keys. That's fine: local PKIs are disposable.

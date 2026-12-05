@@ -1,0 +1,45 @@
+# Example values for production (EKS). Copy this file, replace every placeholder, and follow
+# docs/intune.md. No secrets here: they're in the Secrets named below.
+
+# The chart published by a release already points at that release's image: leave this out.
+# Only when installing from a checkout of the repository (helm/step-intune), uncomment and set it:
+# image:
+#   repository: ghcr.io/OWNER/REPO/step-intune
+#   tag: "X.Y.Z"   # a released tag of this repository
+
+# Only if the GHCR package is private.
+# imagePullSecrets:
+#   - name: ghcr-pull
+
+# Two bridges, so one can be restarted or rescheduled while enrollments go on.
+replicaCount: 2
+
+intune:
+  tenantId: 11111111-2222-3333-4444-555555555555
+  clientId: 66666666-7777-8888-9999-000000000000
+  # Commercial cloud: leave the endpoints empty.
+
+# INTUNE_CLIENT_SECRET, SCEP_VALIDATE_SECRET and SCEP_NOTIFY_SECRET.
+secrets:
+  existingSecret: step-intune-secrets
+
+# Issued and renewed by cert-manager with step-issuer (docs/intune.md).
+tls:
+  existingSecret: step-intune-tls
+
+# Only step-ca may call /validate and /notify (mTLS). The ConfigMap is the step-ca chart's; the name
+# is one of step-ca's ca.dnsNames.
+clientAuth:
+  caConfigMap: step-ca-certs
+  dnsNames: [ca.internal.example.com]
+
+# Spread the two bridges over nodes.
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: step-intune

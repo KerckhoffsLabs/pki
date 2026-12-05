@@ -1,0 +1,107 @@
+# Default values for step-ca. See docs/ for complete walkthroughs.
+# Required values have no default; `helm install` fails with a message naming any that are missing.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/OWNER/REPO/step-ca
+  # Required. A tag published by this repository's CD workflow (the release version without "v").
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+replicaCount: 1
+
+ca:
+  # Required. Every name clients use to reach the CA; they go into step-ca's own TLS certificate.
+  dnsNames: []
+  logFormat: json
+
+# Public certificates produced by the PKI setup (docs/pki-setup.md).
+certificates:
+  # Required unless existingConfigMap is set. PEM.
+  root: ""
+  # Required unless existingConfigMap is set. PEM.
+  intermediate: ""
+  # Name of an existing ConfigMap with keys root_ca.crt and intermediate_ca.crt.
+  existingConfigMap: ""
+
+kms:
+  # Required. AWS region of the KMS keys.
+  region: ""
+  # Required. KMS URI of the intermediate key, e.g. awskms:key-id=1234abcd-...
+  intermediateKey: ""
+  # Optional. Overrides the AWS endpoint (AWS_ENDPOINT_URL), e.g. a local KMS emulator.
+  endpointUrl: ""
+  # Optional. Existing Secret with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+  # Leave empty on EKS and use Pod Identity or IRSA instead.
+  credentialsSecret: ""
+
+db:
+  # Required. PostgreSQL host name.
+  host: ""
+  port: 5432
+  database: stepca
+  user: stepca
+  # disable, require, verify-ca or verify-full.
+  sslMode: require
+  # CA bundle that signed the database server certificate. Required with verify-ca/verify-full,
+  # unless the certificate chains to a public CA in the image's trust store (systemRoots: true).
+  sslRootCert:
+    configMap: ""
+    key: ca.pem
+    systemRoots: false
+  # Existing Secret holding the database password. The name is required.
+  passwordSecret:
+    name: ""
+    key: password
+
+bootstrapAdmin:
+  # Required. The first JWK provisioner (type, name, key, encryptedKey), created by docs/pki-setup.md.
+  # On first start step-ca moves it into the database and makes it the super admin "step".
+  provisioner: {}
+
+serviceAccount:
+  create: true
+  name: ""
+  # e.g. eks.amazonaws.com/role-arn for IRSA.
+  annotations: {}
+
+service:
+  type: ClusterIP
+  port: 443
+  annotations: {}
+
+# SCEP, for Microsoft Intune (docs/intune.md). Off by default.
+scep:
+  # Turns on step-ca's plain-HTTP listener, which serves only /scep/... and /crl, never the admin
+  # API, and a second Service exposing only that listener. Devices enroll through that Service.
+  enabled: false
+  # The SCEP RA key: an existing Secret holding the RSA private key (PEM, unencrypted), mounted
+  # read-only at /etc/step-ca/scep/<key>. The SCEP provisioner refers to it as
+  # softkms:path=/etc/step-ca/scep/<key>. Required when scep.enabled is true.
+  raKey:
+    existingSecret: ""
+    key: ra.key
+  service:
+    type: ClusterIP
+    # Port of the Service. It forwards to step-ca's HTTP listener whatever this port is, so a load
+    # balancer terminating TLS can publish it as 443 (docs/intune.md).
+    port: 80
+    annotations: {}
+    # Optional, LoadBalancer only. Client networks allowed to reach it, e.g. [203.0.113.0/24].
+    loadBalancerSourceRanges: []
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

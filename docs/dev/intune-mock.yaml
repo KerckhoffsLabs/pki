@@ -1,0 +1,67 @@
+# Intune mock: a test double of Entra ID, Graph discovery and the Intune SCEP API, so the bridge
+# (helm/step-intune) can run without a Microsoft tenant. Local development only. Never deploy it
+# where real devices enroll. See docs/local-development.md.
+#
+# Needs the image built into minikube (intune-mock:dev) and the TLS Secret intune-mock-tls, both
+# created by the local guide.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: intune-mock
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: intune-mock }
+  template:
+    metadata:
+      labels: { app: intune-mock }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: intune-mock
+          image: intune-mock:dev
+          imagePullPolicy: Never
+          ports:
+            - name: https
+              containerPort: 8443
+          env:
+            - name: MOCK_CERT
+              value: /etc/intune-mock/tls/tls.crt
+            - name: MOCK_KEY
+              value: /etc/intune-mock/tls/tls.key
+            # Must be the address the bridge uses (intune.authorityHost in values-local.yaml).
+            - name: MOCK_BASE_URL
+              value: https://intune-mock.default.svc:8443
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          readinessProbe:
+            httpGet: { path: /healthz, port: https, scheme: HTTPS }
+            periodSeconds: 5
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/intune-mock/tls
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: intune-mock-tls
+            defaultMode: 0440
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: intune-mock
+spec:
+  selector: { app: intune-mock }
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https

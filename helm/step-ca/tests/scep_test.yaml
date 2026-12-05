@@ -1,0 +1,115 @@
+suite: scep
+templates:
+  - templates/deployment.yaml
+  - templates/service-scep.yaml
+  - templates/configmap-config.yaml
+  - templates/configmap-certs.yaml
+values:
+  - values/minimal.yaml
+tests:
+  - it: is off by default
+    asserts:
+      - template: templates/service-scep.yaml
+        hasDocuments: {count: 0}
+      - template: templates/configmap-config.yaml
+        notMatchRegex: {path: 'data["ca.json"]', pattern: insecureAddress}
+      - template: templates/deployment.yaml
+        notContains:
+          path: spec.template.spec.containers[0].ports
+          content: {name: http}
+          any: true
+      - template: templates/deployment.yaml
+        notContains:
+          path: spec.template.spec.volumes
+          content: {name: scep-ra-key}
+          any: true
+
+  - it: requires the RA key Secret
+    # Every template fails; helm stops at the first one it renders, the deployment.
+    template: templates/deployment.yaml
+    set: {scep.enabled: true}
+    asserts:
+      - failedTemplate:
+          errorMessage: "scep.raKey.existingSecret is required with scep.enabled: the Secret holding the SCEP RA key (docs/intune.md)"
+
+  - it: turns on the HTTP listener, which serves only SCEP and CRL
+    template: templates/configmap-config.yaml
+    set: {scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - matchRegex: {path: 'data["ca.json"]', pattern: '"insecureAddress": ":9080"'}
+      - matchRegex: {path: 'data["ca.json"]', pattern: '"address": ":9000"'}
+
+  - it: adds the http port and mounts only the RA key, read-only
+    template: templates/deployment.yaml
+    set: {scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content: {name: http, containerPort: 9080, protocol: TCP}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: scep-ra-key, mountPath: /etc/step-ca/scep, readOnly: true}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: scep-ra-key
+            secret:
+              secretName: scep-ra
+              optional: true
+              defaultMode: 0440
+              items: [{key: ra.key, path: ra.key}]
+      - equal: {path: spec.template.spec.securityContext.fsGroup, value: 65532}
+      # Probes stay on the HTTPS port: the HTTP listener has no /health.
+      - equal: {path: 'spec.template.spec.containers[0].readinessProbe.httpGet.port', value: https}
+
+  - it: uses another key name in the Secret
+    template: templates/deployment.yaml
+    set: {scep.enabled: true, scep.raKey.existingSecret: scep-ra, scep.raKey.key: intune-ra.pem}
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: scep-ra-key
+            secret: {secretName: scep-ra, optional: true, defaultMode: 0440, items: [{key: intune-ra.pem, path: intune-ra.pem}]}
+
+  - it: exposes only the HTTP listener on its own Service
+    template: templates/service-scep.yaml
+    set: {scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - equal: {path: metadata.name, value: RELEASE-NAME-step-ca-scep}
+      - equal: {path: spec.type, value: ClusterIP}
+      - equal: {path: spec.ports, value: [{name: http, port: 80, targetPort: http, protocol: TCP}]}
+      - equal:
+          path: spec.selector
+          value: {app.kubernetes.io/name: step-ca, app.kubernetes.io/instance: RELEASE-NAME}
+      - notExists: {path: spec.loadBalancerSourceRanges}
+
+  - it: publishes the SCEP Service through a TLS-terminating load balancer
+    template: templates/service-scep.yaml
+    set:
+      scep.enabled: true
+      scep.raKey.existingSecret: scep-ra
+      scep.service.type: LoadBalancer
+      scep.service.port: 443
+      scep.service.annotations: {service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing}
+      scep.service.loadBalancerSourceRanges: [203.0.113.0/24]
+    asserts:
+      - equal: {path: spec.type, value: LoadBalancer}
+      - equal: {path: spec.ports, value: [{name: http, port: 443, targetPort: http, protocol: TCP}]}
+      - equal: {path: 'metadata.annotations["service.beta.kubernetes.io/aws-load-balancer-scheme"]', value: internet-facing}
+      - equal: {path: spec.loadBalancerSourceRanges, value: [203.0.113.0/24]}
+
+  - it: ignores source ranges unless the Service is a LoadBalancer
+    template: templates/service-scep.yaml
+    set:
+      scep.enabled: true
+      scep.raKey.existingSecret: scep-ra
+      scep.service.loadBalancerSourceRanges: [203.0.113.0/24]
+    asserts:
+      - notExists: {path: spec.loadBalancerSourceRanges}
+
+  - it: rejects an RA key name that isn't a plain file name
+    template: templates/deployment.yaml
+    set: {scep.enabled: true, scep.raKey.existingSecret: scep-ra, scep.raKey.key: ../ra.key}
+    asserts:
+      - failedTemplate: {}

@@ -1,0 +1,136 @@
+suite: deployment
+templates:
+  - templates/deployment.yaml
+  - templates/configmap-config.yaml
+  - templates/configmap-certs.yaml
+values:
+  - values/minimal.yaml
+tests:
+  - it: passes the database password from a Secret, never inline
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: pg-secret, key: password}}}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: AWS_REGION, value: eu-west-1}
+
+  - it: has no AWS endpoint override by default
+    template: templates/deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: AWS_ENDPOINT_URL, value: ""}
+          any: true
+      - notExists: {path: 'spec.template.spec.containers[0].envFrom'}
+
+  - it: points the AWS SDK at a local KMS when asked
+    template: templates/deployment.yaml
+    set:
+      kms.endpointUrl: http://floci:4566
+      kms.credentialsSecret: aws-dummy
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: AWS_ENDPOINT_URL, value: "http://floci:4566"}
+      - equal: {path: 'spec.template.spec.containers[0].envFrom[0].secretRef.name', value: aws-dummy}
+
+  - it: mounts config and certificates read-only
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: config, mountPath: /etc/step-ca/config, readOnly: true}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: certs, mountPath: /etc/step-ca/certs, readOnly: true}
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: db-ca}
+          any: true
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: certs, configMap: {name: RELEASE-NAME-step-ca-certs}}
+
+  - it: uses an existing certificates ConfigMap
+    template: templates/deployment.yaml
+    set:
+      certificates.existingConfigMap: my-certs
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: certs, configMap: {name: my-certs}}
+
+  - it: mounts the database CA bundle when configured
+    template: templates/deployment.yaml
+    set:
+      db.sslRootCert.configMap: rds-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: db-ca, mountPath: /etc/step-ca/db-ca, readOnly: true}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: db-ca, configMap: {name: rds-ca}}
+
+  - it: runs locked down
+    template: templates/deployment.yaml
+    asserts:
+      - equal: {path: spec.template.spec.securityContext.runAsNonRoot, value: true}
+      # The image's USER is the name "nonroot"; Kubernetes needs the numeric UID to verify it.
+      - equal: {path: spec.template.spec.securityContext.runAsUser, value: 65532}
+      - equal: {path: spec.template.spec.securityContext.runAsGroup, value: 65532}
+      - equal: {path: spec.template.spec.securityContext.seccompProfile.type, value: RuntimeDefault}
+      - equal: {path: 'spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem', value: true}
+      - equal: {path: 'spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation', value: false}
+      - equal: {path: 'spec.template.spec.containers[0].securityContext.capabilities.drop', value: [ALL]}
+
+  - it: probes /health over HTTPS
+    template: templates/deployment.yaml
+    asserts:
+      - equal:
+          path: 'spec.template.spec.containers[0].readinessProbe.httpGet'
+          value: {path: /health, port: https, scheme: HTTPS}
+      - equal:
+          path: 'spec.template.spec.containers[0].livenessProbe.httpGet'
+          value: {path: /health, port: https, scheme: HTTPS}
+      - equal: {path: 'spec.template.spec.containers[0].ports[0]', value: {name: https, containerPort: 9000, protocol: TCP}}
+
+  - it: has a config checksum annotation
+    template: templates/deployment.yaml
+    asserts:
+      - matchRegex: {path: 'spec.template.metadata.annotations["checksum/config"]', pattern: '^[0-9a-f]{64}$'}
+
+  - it: uses the configured image tag
+    template: templates/deployment.yaml
+    asserts:
+      - equal: {path: 'spec.template.spec.containers[0].image', value: "ghcr.io/OWNER/REPO/step-ca:1.0.0"}
+
+  - it: never mounts an API token, even on an existing ServiceAccount
+    template: templates/deployment.yaml
+    set: {serviceAccount.create: false, serviceAccount.name: existing}
+    asserts:
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+      - equal: {path: spec.template.spec.serviceAccountName, value: existing}
+
+  - it: honours nameOverride in names and labels
+    template: templates/deployment.yaml
+    release: {name: pki}
+    set: {nameOverride: ca}
+    asserts:
+      - equal: {path: metadata.name, value: pki-ca}
+      - equal: {path: 'spec.selector.matchLabels["app.kubernetes.io/name"]', value: ca}
+
+  - it: honours fullnameOverride everywhere
+    templates: [templates/deployment.yaml]
+    set: {fullnameOverride: my-ca}
+    asserts:
+      - equal: {path: metadata.name, value: my-ca}
+      - equal: {path: spec.template.spec.serviceAccountName, value: my-ca}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: config, configMap: {name: my-ca-config}}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: certs, configMap: {name: my-ca-certs}}

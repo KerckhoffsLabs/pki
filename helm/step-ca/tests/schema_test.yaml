@@ -1,0 +1,54 @@
+suite: required values
+templates:
+  - templates/configmap-config.yaml
+values:
+  - values/minimal.yaml
+tests:
+  - it: requires ca.dnsNames
+    set: {ca.dnsNames: null}
+    asserts: [{failedTemplate: {errorPattern: 'dnsNames'}}]
+  - it: rejects an empty ca.dnsNames
+    set: {ca.dnsNames: []}
+    asserts: [{failedTemplate: {errorPattern: 'dnsNames'}}]
+  - it: requires kms.region
+    set: {kms.region: ""}
+    asserts: [{failedTemplate: {errorPattern: 'region'}}]
+  - it: requires kms.intermediateKey
+    set: {kms.intermediateKey: ""}
+    asserts: [{failedTemplate: {errorPattern: 'intermediateKey'}}]
+  - it: requires db.host
+    set: {db.host: ""}
+    asserts: [{failedTemplate: {errorPattern: 'host'}}]
+  - it: requires db.passwordSecret.name
+    set: {db.passwordSecret.name: ""}
+    asserts: [{failedTemplate: {errorPattern: 'passwordSecret'}}]
+  - it: requires bootstrapAdmin.provisioner
+    set: {bootstrapAdmin.provisioner: null}
+    asserts: [{failedTemplate: {errorPattern: 'provisioner'}}]
+  - it: requires certificates.root without an existing ConfigMap
+    set: {certificates.root: ""}
+    asserts: [{failedTemplate: {errorPattern: 'certificates.root'}}]
+  - it: requires certificates.intermediate without an existing ConfigMap
+    set: {certificates.intermediate: ""}
+    asserts: [{failedTemplate: {errorPattern: 'certificates.intermediate'}}]
+  - it: requires image.tag
+    set: {image.tag: ""}
+    asserts: [{failedTemplate: {errorPattern: 'tag'}}]
+  - it: rejects an empty db.user
+    set: {db.user: ""}
+    asserts: [{failedTemplate: {errorPattern: 'user'}}]
+  - it: rejects an empty db.database
+    set: {db.database: ""}
+    asserts: [{failedTemplate: {errorPattern: 'database'}}]
+  - it: requires a CA bundle for verify-full
+    set: {db.sslMode: verify-full}
+    asserts: [{failedTemplate: {errorPattern: 'db.sslRootCert.configMap'}}]
+  - it: requires a CA bundle for verify-ca
+    set: {db.sslMode: verify-ca}
+    asserts: [{failedTemplate: {errorPattern: 'db.sslRootCert.configMap'}}]
+  - it: accepts verify-full with a CA bundle
+    set: {db.sslMode: verify-full, db.sslRootCert.configMap: rds-ca}
+    asserts: [{notFailedTemplate: {}}]
+  - it: accepts verify-full with system roots when asked
+    set: {db.sslMode: verify-full, db.sslRootCert.systemRoots: true}
+    asserts: [{notFailedTemplate: {}}]

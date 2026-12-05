@@ -1,0 +1,49 @@
+suite: config.yaml
+templates:
+  - templates/configmap.yaml
+values:
+  - values/minimal.yaml
+tests:
+  - it: serves HTTPS with the mounted certificate and holds no secret
+    asserts:
+      - equal:
+          path: data["config.yaml"]
+          value: |
+            intune:
+              caller_info: step-ca-scep
+              client_id: 66666666-7777-8888-9999-000000000000
+              tenant_id: 11111111-2222-3333-4444-555555555555
+            logging:
+              format: json
+              level: info
+              output: stdout
+            server:
+              listen: :8443
+              tls:
+                cert: /etc/step-intune/tls/tls.crt
+                enabled: true
+                key: /etc/step-intune/tls/tls.key
+      - notMatchRegex: {path: 'data["config.yaml"]', pattern: 'secret'}
+
+  - it: writes only the Microsoft endpoints that are set
+    set:
+      intune.authorityHost: https://intune-mock.default.svc:8443/
+      intune.graphUrl: https://intune-mock.default.svc:8443/
+    asserts:
+      - matchRegex: {path: 'data["config.yaml"]', pattern: 'authority_host: https://intune-mock.default.svc:8443/'}
+      - matchRegex: {path: 'data["config.yaml"]', pattern: 'graph_url: https://intune-mock.default.svc:8443/'}
+      - notMatchRegex: {path: 'data["config.yaml"]', pattern: 'resource_url|app_id'}
+
+  - it: sets every endpoint for another Microsoft cloud
+    set:
+      intune.authorityHost: https://login.microsoftonline.us/
+      intune.graphUrl: https://graph.microsoft.us/
+      intune.resourceUrl: https://api.manage.microsoft.us/
+      intune.appId: 0000000a-0000-0000-c000-000000000000
+      logging.format: text
+      logging.level: debug
+    asserts:
+      - matchRegex: {path: 'data["config.yaml"]', pattern: 'resource_url: https://api.manage.microsoft.us/'}
+      - matchRegex: {path: 'data["config.yaml"]', pattern: 'app_id: 0000000a-0000-0000-c000-000000000000'}
+      - matchRegex: {path: 'data["config.yaml"]', pattern: 'format: text'}
+      - matchRegex: {path: 'data["config.yaml"]', pattern: 'level: debug'}

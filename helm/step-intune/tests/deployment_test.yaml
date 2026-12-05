@@ -1,0 +1,81 @@
+suite: deployment
+templates:
+  - templates/deployment.yaml
+  - templates/configmap.yaml
+values:
+  - values/minimal.yaml
+tests:
+  - it: passes the three secrets from the Secret, never inline
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INTUNE_CLIENT_SECRET, valueFrom: {secretKeyRef: {name: step-intune-secrets, key: INTUNE_CLIENT_SECRET}}}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SCEP_VALIDATE_SECRET, valueFrom: {secretKeyRef: {name: step-intune-secrets, key: SCEP_VALIDATE_SECRET}}}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SCEP_NOTIFY_SECRET, valueFrom: {secretKeyRef: {name: step-intune-secrets, key: SCEP_NOTIFY_SECRET}}}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SSL_CERT_DIR}
+          any: true
+
+  - it: uses other key names in the Secret
+    template: templates/deployment.yaml
+    set: {secrets.clientSecretKey: client-secret}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INTUNE_CLIENT_SECRET, valueFrom: {secretKeyRef: {name: step-intune-secrets, key: client-secret}}}
+
+  - it: mounts the config where the image reads it and the TLS key read-only
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: config, mountPath: /etc/scep, readOnly: true}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: tls, mountPath: /etc/step-intune/tls, readOnly: true}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: tls
+            secret:
+              secretName: step-intune-tls
+              defaultMode: 0440
+              items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]
+
+  - it: trusts extra CA certificates on top of the image's
+    template: templates/deployment.yaml
+    set: {extraCACerts.configMap: step-ca-certs}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SSL_CERT_DIR, value: /etc/step-intune/ca}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SSL_CERT_FILE}
+          any: true
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: extra-ca, configMap: {name: step-ca-certs, items: [{key: root_ca.crt, path: ca.crt}]}}
+
+  - it: runs as non-root with a read-only filesystem and no API token
+    template: templates/deployment.yaml
+    asserts:
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+      - equal: {path: spec.template.spec.securityContext.runAsNonRoot, value: true}
+      - equal: {path: spec.template.spec.securityContext.runAsUser, value: 65532}
+      - equal: {path: spec.template.spec.securityContext.fsGroup, value: 65532}
+      - equal: {path: 'spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem', value: true}
+      - equal: {path: 'spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation', value: false}
+      - equal: {path: 'spec.template.spec.containers[0].securityContext.capabilities.drop', value: [ALL]}
+      - equal: {path: 'spec.template.spec.containers[0].readinessProbe.httpGet', value: {path: /healthz, port: https, scheme: HTTPS}}
+
+  - it: rolls the pods when the config changes
+    template: templates/deployment.yaml
+    asserts:
+      - exists: {path: 'spec.template.metadata.annotations["checksum/config"]'}

@@ -1,0 +1,14 @@
+{{- if gt (int .Values.replicaCount) 1 }}
+# Keeps a bridge running during node drains, so enrollments don't fail meanwhile.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "step-intune.fullname" . }}
+  labels:
+    {{- include "step-intune.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "step-intune.selectorLabels" . | nindent 6 }}
+{{- end }}

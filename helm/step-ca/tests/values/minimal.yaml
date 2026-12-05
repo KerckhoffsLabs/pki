@@ -1,0 +1,27 @@
+# Smallest set of values that renders the chart. Dummy data only; used by the unit tests.
+image:
+  tag: "1.0.0"
+ca:
+  dnsNames: [ca.example.test]
+certificates:
+  root: |
+    -----BEGIN CERTIFICATE-----
+    ROOTDUMMY
+    -----END CERTIFICATE-----
+  intermediate: |
+    -----BEGIN CERTIFICATE-----
+    INTDUMMY
+    -----END CERTIFICATE-----
+kms:
+  region: eu-west-1
+  intermediateKey: awskms:key-id=11111111-2222-3333-4444-555555555555
+db:
+  host: db.example.test
+  passwordSecret:
+    name: pg-secret
+bootstrapAdmin:
+  provisioner:
+    type: JWK
+    name: admin
+    key: {kty: EC, crv: P-256, kid: dummykid, x: dummyx, y: dummyy, use: sig, alg: ES256}
+    encryptedKey: dummy.jwe.encrypted.key.value

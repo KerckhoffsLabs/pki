@@ -1,0 +1,10 @@
+# Smallest set of values that renders the chart. Dummy data only; used by the unit tests.
+image:
+  tag: "1.0.0"
+intune:
+  tenantId: 11111111-2222-3333-4444-555555555555
+  clientId: 66666666-7777-8888-9999-000000000000
+secrets:
+  existingSecret: step-intune-secrets
+tls:
+  existingSecret: step-intune-tls

@@ -1,0 +1,31 @@
+suite: service and service account
+templates:
+  - templates/service.yaml
+  - templates/serviceaccount.yaml
+values:
+  - values/minimal.yaml
+tests:
+  - it: exposes 443 to the https container port
+    template: templates/service.yaml
+    asserts:
+      - equal: {path: spec.type, value: ClusterIP}
+      - equal: {path: 'spec.ports[0]', value: {name: https, port: 443, targetPort: https, protocol: TCP}}
+  - it: passes annotations and LoadBalancer type through
+    template: templates/service.yaml
+    set:
+      service.type: LoadBalancer
+      service.annotations: {service.beta.kubernetes.io/aws-load-balancer-scheme: internal}
+    asserts:
+      - equal: {path: spec.type, value: LoadBalancer}
+      - equal: {path: 'metadata.annotations["service.beta.kubernetes.io/aws-load-balancer-scheme"]', value: internal}
+  - it: annotates the service account
+    template: templates/serviceaccount.yaml
+    set:
+      serviceAccount.annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/step-ca"}
+    asserts:
+      - isKind: {of: ServiceAccount}
+      - equal: {path: 'metadata.annotations["eks.amazonaws.com/role-arn"]', value: "arn:aws:iam::123456789012:role/step-ca"}
+  - it: can skip the service account
+    template: templates/serviceaccount.yaml
+    set: {serviceAccount.create: false}
+    asserts: [{hasDocuments: {count: 0}}]

@@ -1,0 +1,435 @@
+# Microsoft Intune (SCEP)
+
+This guide lets Intune-managed workstations get certificates from step-ca over SCEP, wherever they
+are. It builds on a running production CA ([production-aws.md](production-aws.md)). To try the
+whole flow on minikube without Microsoft first, see
+[local-development.md](local-development.md#scep-with-the-intune-mock).
+
+> This guide hasn't been run against AWS and a real Intune tenant yet. The enrollment flow itself
+> (RA key mounted from a Secret, the SCEP-only Service, the provisioner and webhooks, the bridge
+> chart with mTLS, the bridge's certificate from cert-manager and step-issuer, renewed and reloaded
+> without a restart) has been run end to end on minikube with the Intune mock. Not run yet: Secrets
+> Manager and External Secrets, ACM and the NLB, the Entra app and the Intune profiles. Expect to adjust details on the first run.
+
+## How it works
+
+```text
+ Intune-managed device                       Kubernetes namespace
+ (anywhere)            ┌───────────────────────────────────────────────────────────────────────┐
+      │ HTTPS          │                                                                       │
+      ▼                │                                                                       │
+ SCEP load balancer ───┼─ HTTP ──▶ Service step-ca-scep ──▶ step-ca :9080 (only /scep and /crl) │
+ (TLS with ACM)        │                                     │  RA key: mounted file           │
+                       │                                     │  webhooks (HTTPS)               │
+                       │                                     ▼                                 │
+                       │                           Service step-intune ──▶ bridge pods         │
+                       └──────────────────────────────────────────────────────────────┬────────┘
+                                                                                      │ HTTPS
+                                                              Entra ID, Graph, Intune ◀┘
+```
+
+One enrollment:
+
+1. Intune gives the device a SCEP profile with a one-time challenge.
+2. The device fetches the CA certificates (GetCACert), then sends its certificate request,
+   encrypted to the **RA certificate**.
+3. step-ca decrypts it with the **RA key** and calls the bridge's `/validate` webhook.
+4. The bridge (`helm/step-intune`, built from
+   [scep-intune](https://github.com/KerckhoffsLabs/scep-intune)) asks Intune whether the challenge
+   is valid for that request.
+5. If it is, step-ca issues the certificate with the **intermediate key in KMS**, signs its reply
+   with the RA key, and calls `/notify`. The bridge reports the issued certificate to Intune.
+
+## Decisions this setup is built on
+
+**The CA keys must be RSA.** Windows and Intune can't verify ECDSA CA signatures. Both the root
+and the intermediate must be RSA, which is chosen when the PKI is created
+([pki-setup.md](pki-setup.md#1-choose-the-key-types-root-source-and-lifetimes)) and can't be
+changed afterwards. A CA with ECDSA keys needs a new PKI for Intune.
+
+**The RA key is a software key, outside KMS.** It's the only private key of this PKI that isn't in
+KMS, and the [design rules](architecture.md#design-rules) make this exception explicitly:
+
+- It can't live in AWS KMS. Devices encrypt their requests with RSA PKCS#1 v1.5, and AWS KMS only
+  decrypts RSA-OAEP. step-ca also signs its replies with the same key, and a KMS key can either sign
+  or decrypt, never both.
+- It isn't a CA key: it can't issue certificates. Only the intermediate in KMS does that.
+  If it leaked, an attacker could read captured enrollment requests (the challenges in them are
+  one-time and checked by Intune per device) and pose as the SCEP server, but every certificate
+  they handed out would fail to chain to the root. Rotating the RA key ends both.
+- It's stored in **AWS Secrets Manager** (encrypted with KMS, access controlled by IAM), synced
+  into a Kubernetes Secret, and mounted read-only into step-ca. It's never in Git, in Helm values,
+  or in the step-ca database: the provisioner only stores the file's path.
+
+**Devices reach a SCEP-only endpoint.** step-ca serves SCEP on a second, plain-HTTP listener that
+answers only `/scep/...` and `/crl`, never the admin API. The chart publishes that listener on its
+own Service, `step-ca-scep`, so the main CA (and its admin API) stays internal even when devices
+enroll from the internet. A load balancer in front of it terminates TLS with a public certificate
+from ACM, so devices talk HTTPS.
+
+**Exposure is chosen at deployment time**, through that Service's load balancer:
+
+| Mode | Load balancer scheme | Devices that can enroll |
+| --- | --- | --- |
+| Internal | `internal` | On the corporate network, in the VPC or on VPN |
+| Internet | `internet-facing` | Anywhere |
+
+## Before you start
+
+- step-ca running as in [production-aws.md](production-aws.md), with **RSA** root and intermediate
+  keys, the shell variables from that guide (`AWS_REGION`, `ACCOUNT_ID`, `NAMESPACE`, `PKI`), and
+  `INT_KEY_URI` from [pki-setup.md](pki-setup.md#2-create-the-kms-keys).
+- A public DNS name for SCEP, e.g. `scep.example.com`, and an **ACM certificate** for it in the
+  cluster's region.
+- In the cluster:
+  - [External Secrets Operator](https://external-secrets.io/), with a `SecretStore` (or
+    `ClusterSecretStore`) for AWS Secrets Manager in `$NAMESPACE`. You can also create the
+    Kubernetes Secret yourself; see step 1.
+  - [cert-manager](https://cert-manager.io/docs/installation/helm/) and Smallstep's
+    [step-issuer](https://github.com/smallstep/step-issuer), for the bridge's certificate (step 4).
+- In Microsoft Entra ID, an **app registration** for the bridge with the application permissions
+  **Microsoft Intune → `scep_challenge_provider`** and **Microsoft Graph → `Application.Read.All`**,
+  admin consent granted, and a client secret. Note its tenant ID and client ID. The click path is in
+  scep-intune's
+  [step-ca setup guide](https://github.com/KerckhoffsLabs/scep-intune/blob/main/docs/step-ca-setup.md#1-entra-id-app-registration).
+- Your `step` CLI connected to the CA as an admin ([administration.md](administration.md)).
+
+Work in the PKI directory from pki-setup.md (`cd $PKI`) and set:
+
+```bash
+SCEP_HOST=scep.example.com
+KMS="awskms:region=$AWS_REGION"
+```
+
+## 1. The RA certificate and key
+
+Create the RA key and its certificate, issued by the intermediate (Windows rejects an RA
+certificate signed by the root). It needs the AWS credentials allowed to sign with the intermediate
+key, as in pki-setup.md:
+
+```bash
+cat > ra.tpl <<'EOF'
+{
+  "subject": {{ toJson .Subject }},
+  "keyUsage": ["digitalSignature", "keyEncipherment"],
+  "basicConstraints": {"isCA": false}
+}
+EOF
+step certificate create "Intune SCEP RA" ra.crt ra.key --template ra.tpl \
+  --ca intermediate_ca.crt --ca-kms "$KMS" --ca-key "$INT_KEY_URI" \
+  --kty RSA --size 2048 --not-after 8760h --no-password --insecure
+```
+
+The key is written unencrypted on purpose: step-ca reads it without a password, and its protection
+is Secrets Manager, the Kubernetes Secret and the read-only mount. Store it in Secrets Manager, then
+delete the local copy. (Without External Secrets Operator, first create the Kubernetes Secret from
+the file: `kubectl -n $NAMESPACE create secret generic step-ca-scep-ra --from-file=ra.key=ra.key`.)
+
+```bash
+aws secretsmanager create-secret --name step-ca/scep-ra-key \
+  --description "step-ca SCEP RA key" --secret-string file://ra.key
+shred -u ra.key
+```
+
+Keep `ra.crt`: it's public, and you need it in step 3.
+
+Sync it into the Secret the chart mounts. With External Secrets Operator (replace `aws-secrets` with
+your store's name):
+
+```bash
+kubectl -n $NAMESPACE apply -f - <<'EOF'
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: step-ca-scep-ra
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: aws-secrets
+  target:
+    name: step-ca-scep-ra
+  data:
+    - secretKey: ra.key
+      remoteRef:
+        key: step-ca/scep-ra-key
+EOF
+kubectl -n $NAMESPACE get secret step-ca-scep-ra
+```
+
+The store's IAM role needs `secretsmanager:GetSecretValue` on that secret only.
+
+If this Secret is missing, step-ca still starts, but the SCEP provisioner fails to load and SCEP is
+unavailable until the Secret is back and step-ca restarts.
+
+## 2. Turn on SCEP in step-ca
+
+Uncomment the `scep:` block in your step-ca values file (from
+`helm/step-ca/values-production.example.yaml`) and set:
+
+- `service.beta.kubernetes.io/aws-load-balancer-ssl-cert`: the ACM certificate's ARN;
+- `service.beta.kubernetes.io/aws-load-balancer-scheme`: `internet-facing` or `internal` (see
+  the table above);
+- optionally `scep.service.loadBalancerSourceRanges`, to limit the client networks.
+
+Then upgrade:
+
+```bash
+helm upgrade step-ca helm/step-ca -n $NAMESPACE --reset-then-reuse-values -f my-values.yaml
+kubectl -n $NAMESPACE rollout status deployment/step-ca
+kubectl -n $NAMESPACE get service step-ca-scep \
+  -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
+```
+
+Point `$SCEP_HOST` at that load balancer in DNS. The main `step-ca` Service doesn't change: keep
+it internal.
+
+## 3. SCEP provisioner and webhooks
+
+Create the provisioner. It refers to the mounted RA key by path; only that path and the RA
+certificate go into the database:
+
+```bash
+step ca provisioner add intune --type SCEP \
+  --challenge "$(openssl rand -hex 32)" \
+  --include-root --encryption-algorithm-identifier 2 \
+  --scep-decrypter-certificate-file ra.crt \
+  --scep-decrypter-key-uri "softkms:path=/etc/step-ca/scep/ra.key"
+```
+
+- `--challenge` with a random value nobody keeps: **never leave it out.** Once the webhook below
+  exists, step-ca asks the bridge and ignores this value. But whenever the provisioner has no
+  challenge webhook (before step 3 finishes, or while you replace a webhook), step-ca compares the
+  device's challenge with this value, and without one it would accept an *empty* challenge: any
+  client could get a certificate.
+
+- `--include-root`: GetCACert returns the root too, which Windows needs to match the root in its
+  SCEP profile.
+- `--encryption-algorithm-identifier 2`: AES-256-CBC. Windows rejects the default (DES).
+
+Add the two webhooks. The bridge's address is its Service name; with the release named
+`step-intune`:
+
+```bash
+BRIDGE=https://step-intune.$NAMESPACE.svc
+step ca provisioner webhook add intune intune-challenge \
+  --kind SCEPCHALLENGE --cert-type X509 --url $BRIDGE/validate
+step ca provisioner webhook add intune intune-notify \
+  --kind NOTIFYING --cert-type X509 --url $BRIDGE/notify
+```
+
+Each prints a different `Secret: <base64>`. Put both, with the Entra client secret, in the
+bridge's Secret. `read -rs` keeps them out of your shell history:
+
+```bash
+read -rs CLIENT_SECRET     # the Entra app's client secret
+read -rs VALIDATE_SECRET   # printed for intune-challenge
+read -rs NOTIFY_SECRET     # printed for intune-notify
+kubectl -n $NAMESPACE create secret generic step-intune-secrets \
+  --from-literal=INTUNE_CLIENT_SECRET="$CLIENT_SECRET" \
+  --from-literal=SCEP_VALIDATE_SECRET="$VALIDATE_SECRET" \
+  --from-literal=SCEP_NOTIFY_SECRET="$NOTIFY_SECRET"
+unset CLIENT_SECRET VALIDATE_SECRET NOTIFY_SECRET
+```
+
+Like the RA key, you can keep these in Secrets Manager and sync them with an `ExternalSecret`
+instead; only the Secret's name and keys matter to the chart.
+
+## 4. The bridge's TLS certificate
+
+step-ca only calls webhooks over HTTPS, so the bridge needs a certificate for
+`step-intune.$NAMESPACE.svc` that step-ca trusts. step-issuer has cert-manager get it from step-ca
+and renew it.
+
+Create a provisioner for step-issuer that can only issue that name, for 90 days. Its certificate
+template fixes the name: whatever a request asks for, the certificate is for
+`step-intune.$NAMESPACE.svc` alone, and for server use only. Anyone who gets the provisioner's
+password can't get a certificate for another name, such as step-ca's own, which the bridge accepts
+as a client (step 5).
+
+```bash
+cat > step-issuer.tpl <<EOF
+{
+  "subject": {"commonName": "step-intune.$NAMESPACE.svc"},
+  "sans": [{"type": "dns", "value": "step-intune.$NAMESPACE.svc"}],
+  "keyUsage": ["digitalSignature"{{ if typeIs "*rsa.PublicKey" .Insecure.CR.PublicKey }}, "keyEncipherment"{{ end }}],
+  "extKeyUsage": ["serverAuth"]
+}
+EOF
+step ca provisioner add step-issuer --type JWK --create \
+  --x509-template step-issuer.tpl --x509-default-dur 2160h --x509-max-dur 2160h
+```
+
+A provisioner policy (`step ca policy provisioner ...`) would be the usual way to limit the names,
+but step-ca refuses it here: with a database, open-source step-ca supports only CA-wide policies
+(`operation not supported in standalone mode`), and a CA-wide one would also restrict the devices'
+certificates.
+
+`step` asks for the provisioner's password. Store it for step-issuer, and create the issuer:
+
+```bash
+read -rs ISSUER_PASSWORD
+kubectl -n $NAMESPACE create secret generic step-issuer-password \
+  --from-literal=password="$ISSUER_PASSWORD"
+unset ISSUER_PASSWORD
+
+KID=$(step ca provisioner list | jq -r '.[] | select(.name=="step-issuer") | .key.kid')
+kubectl -n $NAMESPACE apply -f - <<EOF
+apiVersion: certmanager.step.sm/v1beta1
+kind: StepIssuer
+metadata:
+  name: step-issuer
+spec:
+  url: https://step-ca.$NAMESPACE.svc
+  caBundle: $(base64 -w0 < root_ca.crt)
+  provisioner:
+    name: step-issuer
+    kid: $KID
+    passwordRef:
+      name: step-issuer-password
+      key: password
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: step-intune
+spec:
+  secretName: step-intune-tls
+  commonName: step-intune.$NAMESPACE.svc
+  dnsNames: [step-intune.$NAMESPACE.svc]
+  duration: 2160h
+  renewBefore: 720h
+  issuerRef:
+    group: certmanager.step.sm
+    kind: StepIssuer
+    name: step-issuer
+EOF
+kubectl -n $NAMESPACE wait certificate/step-intune --for=condition=Ready --timeout=2m
+```
+
+`https://step-ca.$NAMESPACE.svc` must be one of the CA's `ca.dnsNames`; add it and upgrade the
+step-ca release if it isn't.
+
+cert-manager renews the certificate 30 days before it expires. The bridge checks its certificate
+files every minute and switches to the renewed pair without a restart; if the new pair fails to
+load, it logs an error and keeps the old one. It also logs a warning once the certificate is in
+the last tenth of its lifetime without having been renewed: alert on that warning, or on the
+expiry date in `step-intune-tls`.
+
+## 5. Install the bridge
+
+Copy `helm/step-intune/values-production.example.yaml` and set `intune.tenantId` and
+`intune.clientId` (and `image` when installing from a checkout, as for step-ca).
+
+The example also turns on **mutual TLS** (`clientAuth`): step-ca presents its own TLS certificate
+when it calls the webhooks, and the bridge answers `/validate` and `/notify` only to a certificate
+from step-ca's root (the step-ca chart's `step-ca-certs` ConfigMap) that carries one of
+`clientAuth.dnsNames`. Set those names to one of step-ca's `ca.dnsNames`. The names matter: the
+same root issues the enrolled devices' certificates, and without them each device's certificate
+would pass. Other clients get `403`, or fail the TLS handshake. It's a second check next to the
+webhook secrets, so a leaked webhook secret alone isn't enough to call the bridge. Don't create the
+webhooks with `--disable-tls-client-auth`, which stops step-ca from presenting its certificate. Install the chart
+published with the release, like step-ca's (`oci://ghcr.io/<owner>/<repo>/charts/step-intune`), or
+from the checkout:
+
+```bash
+helm install step-intune helm/step-intune -n $NAMESPACE -f my-intune-values.yaml
+kubectl -n $NAMESPACE rollout status deployment/step-intune
+kubectl -n $NAMESPACE logs deployment/step-intune | grep starting
+```
+
+The `starting` line shows `tls=true mtls=true`.
+
+## 6. Restart step-ca
+
+step-ca registers `/scep/<provisioner>` only when it starts, and starts the SCEP listener only if a
+SCEP provisioner exists then. Until it restarts, the SCEP endpoint doesn't answer (or, if another
+SCEP provisioner already existed, answers `404` for this one):
+
+```bash
+kubectl -n $NAMESPACE rollout restart deployment/step-ca
+kubectl -n $NAMESPACE rollout status deployment/step-ca
+```
+
+Check the public endpoint:
+
+```bash
+curl -fsS "https://$SCEP_HOST/scep/intune?operation=GetCACaps"
+curl -fsS "https://$SCEP_HOST/scep/intune?operation=GetCACert" \
+  | openssl pkcs7 -inform DER -print_certs -noout | grep subject
+curl -s -o /dev/null -w '%{http_code}\n' "https://$SCEP_HOST/admin/provisioners"
+```
+
+The first lists the capabilities (`AES`, `SHA-256`, ...). The second shows the RA certificate,
+the intermediate and the root. The third prints `404`: the admin API isn't on this endpoint.
+
+## 7. Intune profiles
+
+In the Intune admin center, create for **Windows 10 and later**, and assign to the same group:
+
+1. **Trusted certificate** profiles: one with the root (destination store **Computer certificate
+   store – Root**), one with the intermediate (**– Intermediate**). Export them as DER:
+
+   ```bash
+   step certificate format root_ca.crt --out root.cer
+   step certificate format intermediate_ca.crt --out intermediate.cer
+   ```
+
+2. A **SCEP certificate** profile with, at least:
+
+   | Field | Value |
+   | --- | --- |
+   | Certificate type | Device |
+   | Subject name format | e.g. `CN={{DeviceName}}` |
+   | Key storage provider | Enroll to TPM KSP, otherwise Software KSP |
+   | Key usage | Digital signature and Key encipherment |
+   | Key size | 2048 |
+   | Hash algorithm | SHA-2 |
+   | Root certificate | the root's Trusted certificate profile |
+   | Extended key usage | e.g. Client Authentication |
+   | SCEP server URLs | `https://scep.example.com/scep/intune` |
+
+There's no challenge to configure: Intune puts a fresh one in each request. Field-by-field details
+and the reasons behind them are in scep-intune's
+[step-ca setup guide](https://github.com/KerckhoffsLabs/scep-intune/blob/main/docs/step-ca-setup.md#3-intune-profiles).
+
+## 8. Verify
+
+Sync a targeted device (**Settings → Accounts → Access work or school → Info → Sync**). The issued
+certificate appears in `Cert:\LocalMachine\My`, issued by your intermediate. On the cluster:
+
+```bash
+kubectl -n $NAMESPACE logs deployment/step-intune | grep -iE "validat|notif"
+kubectl -n $NAMESPACE logs deployment/step-ca | grep '/scep/'
+```
+
+## Rotation
+
+| What | When | How |
+| --- | --- | --- |
+| RA key and certificate | Before `ra.crt` expires (1 year) | Repeat step 1, storing the key with `aws secretsmanager put-secret-value`. Sync it now (`kubectl -n $NAMESPACE annotate externalsecret step-ca-scep-ra force-sync=$(date +%s) --overwrite`) and wait up to a minute for the mounted file to change: step-ca checks the certificate against the mounted key. Then run `step ca provisioner update intune --scep-decrypter-certificate-file ra.crt` and restart step-ca. SCEP is unavailable between the sync and the update. Devices get the new RA certificate from GetCACert. |
+| Bridge certificate | cert-manager renews it every 60 days | Nothing: the bridge reloads it within a minute or two (step 4). |
+| Webhook secrets | If exposed | Remove and re-add the webhooks (`step ca provisioner webhook remove intune intune-challenge`, then the `add` command from step 3; same for `intune-notify`), which prints new secrets. Update `step-intune-secrets` and restart the bridge. Enrollments fail meanwhile. The provisioner's random `--challenge` (step 3) is what keeps them from succeeding without Intune while the challenge webhook is gone: check it's set first (`step ca provisioner list` shows `"challenge"` redacted, not absent). |
+| Entra client secret | Before it expires in Entra | Create a new one in Entra, update `step-intune-secrets`, restart the bridge. |
+
+Restarts are needed because step-ca and the bridge read these files and variables when they start;
+a changed Secret alone doesn't restart them. The bridge's TLS certificate is the exception.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+| --- | --- |
+| SCEP endpoint doesn't answer, or `404` on GetCACaps/GetCACert | step-ca wasn't restarted after adding the provisioner (step 6). |
+| `helm upgrade` fails: `scep.raKey.existingSecret is required` | Set the RA key Secret in the values (step 2). |
+| step-ca log: SCEP provisioner `failed creating decrypter` at startup | The `step-ca-scep-ra` Secret is missing or holds another key than `ra.crt` (step 1). Fix it, then restart step-ca. |
+| `provisioner add` fails with `failed creating decrypter` | The RA key isn't mounted (SCEP off in the chart) or isn't the key of `ra.crt`. |
+| Bridge log: `discovery returned HTTP 401` | The Entra app lacks Graph `Application.Read.All`, or admin consent hasn't propagated. |
+| `kubectl get stepissuer` not Ready, step-issuer log: `error decrypting provisioner key with provided password` | `step-issuer-password` doesn't hold the exact password: a `--from-file` Secret keeps the file's trailing newline. Create it with `--from-literal` as in step 4. |
+| Certificate `step-intune` stays not Ready after fixing the issuer | cert-manager waits up to an hour before retrying a failed request. Delete the failed `CertificateRequest` (`kubectl -n $NAMESPACE get certificaterequest`) to retry now. |
+| step-ca log: webhook `x509: certificate signed by unknown authority` or name mismatch | The bridge's certificate isn't from this CA or isn't for `step-intune.<namespace>.svc` (step 4). |
+| Bridge log: `request without a verified client certificate`, or `client certificate "…" has none of the allowed DNS names`; enrollments fail | `clientAuth.dnsNames` doesn't hold one of step-ca's `ca.dnsNames`, or the webhooks were created with `--disable-tls-client-auth` (step 5). A client other than step-ca gets the same log: expected. |
+| Device: "the signature of the certificate cannot be verified" | The RA certificate was signed by the root instead of the intermediate (step 1). |
+| Device: "The hash value is not correct" | The provisioner lacks `--include-root`. |
+
+More device-side failure modes are listed in scep-intune's
+[Gotchas](https://github.com/KerckhoffsLabs/scep-intune/blob/main/docs/step-ca-setup.md#gotchas).

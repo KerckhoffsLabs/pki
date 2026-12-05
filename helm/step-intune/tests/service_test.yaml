@@ -1,0 +1,24 @@
+suite: service and disruption budget
+templates:
+  - templates/service.yaml
+  - templates/pdb.yaml
+values:
+  - values/minimal.yaml
+tests:
+  - it: is internal, 443 to the bridge's HTTPS port
+    template: templates/service.yaml
+    asserts:
+      - equal: {path: spec.type, value: ClusterIP}
+      - equal: {path: spec.ports, value: [{name: https, port: 443, targetPort: https, protocol: TCP}]}
+  - it: has no disruption budget with one replica
+    template: templates/pdb.yaml
+    asserts: [{hasDocuments: {count: 0}}]
+  - it: keeps one bridge up with two replicas
+    template: templates/pdb.yaml
+    set: {replicaCount: 2}
+    asserts:
+      - isKind: {of: PodDisruptionBudget}
+      - equal: {path: spec.minAvailable, value: 1}
+      - equal:
+          path: spec.selector.matchLabels
+          value: {app.kubernetes.io/name: step-intune, app.kubernetes.io/instance: RELEASE-NAME}

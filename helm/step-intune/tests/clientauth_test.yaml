@@ -1,0 +1,53 @@
+suite: mutual TLS with step-ca
+templates:
+  - templates/configmap.yaml
+  - templates/deployment.yaml
+values:
+  - values/minimal.yaml
+tests:
+  - it: is off by default
+    asserts:
+      - template: templates/configmap.yaml
+        notMatchRegex: {path: 'data["config.yaml"]', pattern: 'client_ca|client_dns_names'}
+      - template: templates/deployment.yaml
+        notContains:
+          path: spec.template.spec.volumes
+          content: {name: client-ca}
+          any: true
+
+  - it: requires step-ca's root and names on the client certificate
+    template: templates/configmap.yaml
+    set:
+      clientAuth.caConfigMap: step-ca-certs
+      clientAuth.dnsNames: [step-ca.pki.svc, ca.internal.example.com]
+    asserts:
+      - matchRegex: {path: 'data["config.yaml"]', pattern: 'client_ca: /etc/step-intune/client-ca/ca.crt'}
+      - matchRegex:
+          path: 'data["config.yaml"]'
+          pattern: "client_dns_names:\n    - step-ca.pki.svc\n    - ca.internal.example.com\n"
+
+  - it: mounts only the root certificate from step-ca's ConfigMap
+    template: templates/deployment.yaml
+    set:
+      clientAuth.caConfigMap: step-ca-certs
+      clientAuth.dnsNames: [step-ca.pki.svc]
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: client-ca, configMap: {name: step-ca-certs, items: [{key: root_ca.crt, path: ca.crt}]}}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: client-ca, mountPath: /etc/step-intune/client-ca, readOnly: true}
+      # The probes don't present a certificate; the bridge leaves /healthz open to them.
+      - equal: {path: 'spec.template.spec.containers[0].readinessProbe.httpGet.path', value: /healthz}
+
+  # Every template fails; helm stops at the first one it renders, the deployment.
+  - it: refuses the CA without names, which would admit the devices' certificates
+    template: templates/deployment.yaml
+    set: {clientAuth.caConfigMap: step-ca-certs}
+    asserts: [{failedTemplate: {errorPattern: 'clientAuth.dnsNames is required with clientAuth.caConfigMap'}}]
+
+  - it: refuses names without the CA
+    template: templates/deployment.yaml
+    set: {clientAuth.dnsNames: [step-ca.pki.svc]}
+    asserts: [{failedTemplate: {errorPattern: 'clientAuth.caConfigMap is required with clientAuth.dnsNames'}}]

@@ -1,0 +1,147 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "step-ca.fullname" . }}
+  labels:
+    {{- include "step-ca.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "step-ca.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "step-ca.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ printf "%s%s" (include (print $.Template.BasePath "/configmap-config.yaml") .) (include (print $.Template.BasePath "/configmap-certs.yaml") .) | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "step-ca.serviceAccountName" . }}
+      # step-ca never talks to the Kubernetes API. EKS Pod Identity and IRSA inject their own token.
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        # chainguard "nonroot" user; the image names it, Kubernetes needs the number.
+        runAsUser: 65532
+        runAsGroup: 65532
+        # Group of mounted Secret files (the SCEP RA key), so the non-root user can read them.
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: step-ca
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: https
+              containerPort: 9000
+              protocol: TCP
+            {{- if .Values.scep.enabled }}
+            # insecureAddress: only /scep/... and /crl are served here.
+            - name: http
+              containerPort: 9080
+              protocol: TCP
+            {{- end }}
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.db.passwordSecret.name }}
+                  key: {{ .Values.db.passwordSecret.key }}
+            - name: AWS_REGION
+              value: {{ .Values.kms.region | quote }}
+            {{- with .Values.kms.endpointUrl }}
+            - name: AWS_ENDPOINT_URL
+              value: {{ . | quote }}
+            {{- end }}
+          {{- with .Values.kms.credentialsSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ . }}
+          {{- end }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: https
+              scheme: HTTPS
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: https
+              scheme: HTTPS
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          volumeMounts:
+            - name: config
+              mountPath: /etc/step-ca/config
+              readOnly: true
+            - name: certs
+              mountPath: /etc/step-ca/certs
+              readOnly: true
+            {{- if .Values.db.sslRootCert.configMap }}
+            - name: db-ca
+              mountPath: /etc/step-ca/db-ca
+              readOnly: true
+            {{- end }}
+            {{- if .Values.scep.enabled }}
+            - name: scep-ra-key
+              mountPath: /etc/step-ca/scep
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "step-ca.fullname" . }}-config
+        - name: certs
+          configMap:
+            name: {{ include "step-ca.certsConfigMap" . }}
+        {{- with .Values.db.sslRootCert.configMap }}
+        - name: db-ca
+          configMap:
+            name: {{ . }}
+        {{- end }}
+        {{- if .Values.scep.enabled }}
+        # Only the RA key, readable by step-ca's group (fsGroup) and nobody else. Optional, so a
+        # missing Secret disables SCEP (the provisioner fails to load) instead of the whole CA.
+        - name: scep-ra-key
+          secret:
+            secretName: {{ .Values.scep.raKey.existingSecret }}
+            optional: true
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.scep.raKey.key }}
+                path: {{ .Values.scep.raKey.key }}
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
