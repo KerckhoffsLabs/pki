@@ -25,8 +25,8 @@ declare -A KUBECONFORM_SHA256=(
   [arm64]=1f53fc8e81258197a35e8603054162a5af1de8c5af13746c71ab680d9534ed87
 )
 
-[ "$#" -gt 0 ] || { echo "usage: $0 <tool>..." >&2; exit 2; }
-[ "${RUNNER_OS:-}" = Linux ] || { echo "only Linux runners are supported" >&2; exit 1; }
+[[ "$#" -gt 0 ]] || { echo "usage: $0 <tool>..." >&2; exit 2; }
+[[ "${RUNNER_OS:-}" == Linux ]] || { echo "only Linux runners are supported" >&2; exit 1; }
 case "${RUNNER_ARCH:-}" in
   X64) arch=amd64 ;;
   ARM64) arch=arm64 ;;
@@ -41,7 +41,7 @@ mkdir -p "$bin_dir"
 check_mise_pin() {
   local tool=$1 version=$2 pinned
   pinned="$(sed -n "s/^$tool = \"\(.*\)\"$/\1/p" "$GITHUB_WORKSPACE/mise.toml")"
-  [ "$pinned" = "$version" ] || {
+  [[ "$pinned" == "$version" ]] || {
     echo "$tool: install-tools.sh pins $version but mise.toml pins '${pinned}'; update both" >&2
     exit 1
   }
