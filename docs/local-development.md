@@ -111,7 +111,7 @@ aws s3api create-bucket --bucket pki-terraform-state
 ## 3. Create the EKS cluster
 
 ```bash
-terraform -chdir=$REPO/terraform/eks init -backend-config=$TF_ENV.s3.tfbackend
+terraform -chdir=$REPO/terraform/eks init -reconfigure -backend-config=$TF_ENV.s3.tfbackend
 terraform -chdir=$REPO/terraform/eks apply -var-file=$TF_ENV.tfvars
 aws eks update-kubeconfig --name $CLUSTER
 kubectl get nodes
@@ -137,7 +137,7 @@ role and Pod Identity association, and its RDS instance. The root key is enabled
 
 ```bash
 cd ~/step-ca-local
-terraform -chdir=$REPO/terraform/step-ca init -backend-config=$TF_ENV.s3.tfbackend
+terraform -chdir=$REPO/terraform/step-ca init -reconfigure -backend-config=$TF_ENV.s3.tfbackend
 terraform -chdir=$REPO/terraform/step-ca apply -var-file=$TF_ENV.tfvars -var root_key_enabled=true
 for output in db_host:RDS_HOST root_key_id:ROOT_KEY_ID intermediate_key_id:INT_KEY_ID \
   intermediate_key_uri:INT_KEY_URI; do
@@ -259,7 +259,8 @@ certificates issued by hand and the Secrets created with `kubectl`.
 
 **The CA keys must be RSA** (Windows and Intune require it). If you created the PKI with the
 ECDSA defaults, start over with RSA: follow [Cleanup](#cleanup) to remove everything, then redo
-this guide from step 1 with `KEY_SPEC_ROOT=RSA_2048` and `KEY_SPEC_INT=RSA_2048` in pki-setup.md.
+this guide from step 1 with `RSA_2048` for both keys in `terraform/step-ca/local.tfvars` (the
+default there).
 
 Every command below runs with `floci.env` sourced.
 
@@ -281,7 +282,7 @@ step 5).
 
 ### 2. Issue the RA, bridge and mock certificates
 
-In `~/step-ca-local`, with `$INT_KEY_URI` known from pki-setup.md. All three are signed by the
+In `~/step-ca-local`, with `floci.env` sourced (it holds `$INT_KEY_URI`). All three are signed by the
 intermediate key in Floci, with your administrator's credentials.
 
 The RA certificate, for SCEP. It must be an RSA leaf issued by the intermediate:

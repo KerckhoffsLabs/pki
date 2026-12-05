@@ -20,7 +20,9 @@ disaster recovery.
 In AWS:
 
 - A **VPC** with private subnets in at least two Availability Zones, with outbound internet access
-  (NAT) for pulling images. The cluster and the database go into these subnets.
+  (NAT) for pulling images. The cluster and the database go into these subnets. Tag them
+  `kubernetes.io/role/internal-elb=1`: the AWS Load Balancer Controller places step-ca's internal
+  Network Load Balancer only in subnets with that tag.
 - An **S3 bucket** for Terraform's state.
 - **AWS CloudTrail** enabled (it is by default for management events, which include KMS `Sign`).
 
@@ -47,6 +49,11 @@ cd ../..
 Fill them in: your subnets, admins and state bucket, and for step-ca the choices of
 [pki-setup.md](pki-setup.md) step 1. Both `production.*` files are git-ignored.
 
+In `terraform/eks/production.tfvars`, `admin_principal_arns` must include your own IAM role: the
+cluster's creator gets no access of its own. Give the role's ARN
+(`arn:aws:iam::<account>:role/<name>`), not the `assumed-role` session ARN that
+`aws sts get-caller-identity` prints.
+
 Set these variables, from the repository root; the commands below use them:
 
 ```bash
@@ -58,12 +65,14 @@ export NAMESPACE=kerckhoffslabs
 ```
 
 `TF_ENV` picks the variables and backend files (`$TF_ENV.tfvars`, `$TF_ENV.s3.tfbackend`), so the
-Terraform commands in these guides are the same locally and in production.
+Terraform commands in these guides are the same locally and in production. Every `init` has
+`-reconfigure`: a checkout used for the local guide too switches state backends without copying
+Floci's state into your bucket.
 
 ### The EKS cluster
 
 ```bash
-terraform -chdir=$REPO/terraform/eks init -backend-config=$TF_ENV.s3.tfbackend
+terraform -chdir=$REPO/terraform/eks init -reconfigure -backend-config=$TF_ENV.s3.tfbackend
 terraform -chdir=$REPO/terraform/eks apply -var-file=$TF_ENV.tfvars
 aws eks update-kubeconfig --name $CLUSTER
 kubectl create namespace $NAMESPACE
@@ -71,19 +80,21 @@ kubectl create namespace $NAMESPACE
 
 The cluster has a managed node group and the `vpc-cni`, `coredns`, `kube-proxy` and
 `eks-pod-identity-agent` add-ons. Only the principals in `admin_principal_arns` can use the
-Kubernetes API (access entries). The API endpoint is private by default: run `kubectl` from inside
-the VPC, or set `endpoint_public_access`.
+Kubernetes API (access entries). The API endpoint is private by default and accepts only the
+networks in `endpoint_private_access_cidrs`: run `kubectl` and `helm` from one of them. A public
+endpoint (`endpoint_public_access`) is limited to `endpoint_public_access_cidrs`.
 
 Install the **AWS Load Balancer Controller**, which creates step-ca's Network Load Balancer.
 Terraform created its IAM role and bound it to the controller's ServiceAccount through Pod Identity,
-so the chart needs no role annotation. Use the chart version that ships the controller version of
-the policy in `terraform/eks` (`aws-load-balancer-controller-iam-policy-v*.json`):
+so the chart needs no role annotation. The chart version ships the controller version of the
+policy in `terraform/eks` (`aws-load-balancer-controller-iam-policy-v3.7.1.json`): upgrade both
+together.
 
 ```bash
 VPC_ID=$(aws eks describe-cluster --name $CLUSTER --query cluster.resourcesVpcConfig.vpcId --output text)
 helm repo add eks https://aws.github.io/eks-charts
 helm install aws-load-balancer-controller eks/aws-load-balancer-controller -n kube-system \
-  --set clusterName=$CLUSTER --set region=$AWS_REGION --set vpcId=$VPC_ID \
+  --version 3.7.1 --set clusterName=$CLUSTER --set region=$AWS_REGION --set vpcId=$VPC_ID \
   --set serviceAccount.name=aws-load-balancer-controller
 ```
 

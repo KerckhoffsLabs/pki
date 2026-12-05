@@ -111,7 +111,7 @@ so they can be replicated to a second region for disaster recovery (see
 The root key signs the certificates in step 3A, so enable it for this apply:
 
 ```bash
-terraform -chdir=$REPO/terraform/step-ca init -backend-config=$TF_ENV.s3.tfbackend
+terraform -chdir=$REPO/terraform/step-ca init -reconfigure -backend-config=$TF_ENV.s3.tfbackend
 terraform -chdir=$REPO/terraform/step-ca apply -var-file=$TF_ENV.tfvars -var root_key_enabled=true
 ```
 

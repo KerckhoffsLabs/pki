@@ -31,6 +31,23 @@ variable "endpoint_private_access" {
   default     = true
 }
 
+variable "endpoint_public_access_cidrs" {
+  description = "Networks (CIDR) allowed to reach the public endpoint. Required when endpoint_public_access is true."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = !var.endpoint_public_access || length(var.endpoint_public_access_cidrs) > 0
+    error_message = "With endpoint_public_access, list the networks allowed to reach it in endpoint_public_access_cidrs."
+  }
+}
+
+variable "endpoint_private_access_cidrs" {
+  description = "Networks (CIDR) inside or connected to the VPC allowed to reach the private endpoint, where kubectl and helm run."
+  type        = list(string)
+  default     = []
+}
+
 variable "node_instance_types" {
   description = "Instance types of the managed node group."
   type        = list(string)
@@ -56,7 +73,7 @@ variable "node_desired_size" {
 }
 
 variable "admin_principal_arns" {
-  description = "IAM users or roles given cluster-admin through access entries. The cluster's creator gets no access of its own."
+  description = "IAM users or roles given cluster-admin through access entries: role ARNs (arn:aws:iam::<account>:role/<name>), not the assumed-role session ARNs sts get-caller-identity prints. The cluster's creator gets no access of its own."
   type        = list(string)
   default     = []
 }

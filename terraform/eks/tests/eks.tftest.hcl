@@ -92,3 +92,65 @@ run "subnets_required" {
 
   expect_failures = [var.subnet_ids]
 }
+
+run "addons_overwrite_bootstrapped_versions" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for a in aws_eks_addon.this : a.resolve_conflicts_on_create == "OVERWRITE"])
+    error_message = "Managed add-ons must take over the self-managed ones EKS bootstraps (OVERWRITE)."
+  }
+}
+
+run "node_group_follows_cluster_version" {
+  command = plan
+
+  variables {
+    kubernetes_version = "1.35"
+  }
+
+  assert {
+    condition     = aws_eks_node_group.this.version == "1.35"
+    error_message = "The node group must run the cluster's Kubernetes version."
+  }
+}
+
+run "public_endpoint_limited_to_cidrs" {
+  command = plan
+
+  variables {
+    endpoint_public_access       = true
+    endpoint_public_access_cidrs = ["203.0.113.0/24"]
+  }
+
+  assert {
+    condition     = aws_eks_cluster.this.vpc_config[0].public_access_cidrs == toset(["203.0.113.0/24"])
+    error_message = "The public endpoint must be limited to endpoint_public_access_cidrs."
+  }
+}
+
+run "public_endpoint_needs_cidrs" {
+  command = plan
+
+  variables {
+    endpoint_public_access       = true
+    endpoint_public_access_cidrs = []
+  }
+
+  expect_failures = [var.endpoint_public_access_cidrs]
+}
+
+run "private_endpoint_open_to_given_networks" {
+  command = plan
+
+  variables {
+    endpoint_private_access_cidrs = ["10.0.0.0/16"]
+  }
+
+  assert {
+    condition = [for r in aws_vpc_security_group_ingress_rule.api : [r.cidr_ipv4, r.from_port, r.to_port, r.ip_protocol]] == [
+      ["10.0.0.0/16", 443, 443, "tcp"]
+    ]
+    error_message = "The private endpoint must accept HTTPS from endpoint_private_access_cidrs."
+  }
+}
