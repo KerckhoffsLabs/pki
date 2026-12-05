@@ -1,7 +1,7 @@
 name: CI
 
 # Pushes to main run only when an image, this workflow or its lockfile changes. Pull requests always
-# run, so that the result job below can be a required status check.
+# run, so that its jobs can be required status checks.
 on:
   push:
     branches: [main]
@@ -56,17 +56,3 @@ jobs:
 
       - name: Build
         run: docker build --pull -t "$IMAGE" "$CONTEXT"
-
-  # The required status check for this workflow in the "Protect main" ruleset: one stable name,
-  # whatever the matrix holds. It runs even when a job it needs fails, and then fails itself.
-  result:
-    name: Images CI result
-    needs: [build]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Fail if a job failed or was cancelled
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: exit 1

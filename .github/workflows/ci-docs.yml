@@ -1,8 +1,7 @@
 name: Docs CI
 
 # Pushes to main run only when the Markdown docs, the lint config, the tool pins, this workflow or
-# its lockfile change. Pull requests always run, so that the result job below can be a required
-# status check.
+# its lockfile change. Pull requests always run, so that its job can be a required status check.
 on:
   push:
     branches: [main]
@@ -43,17 +42,3 @@ jobs:
           docker run --rm --network none -v "$GITHUB_WORKSPACE:/workdir:ro" -w /workdir \
             davidanson/markdownlint-cli2:v0.24.0@sha256:70ead7c0352d22d04bbe612cd96b54ec591538d8f4626cafe391bb2ecf3639ca \
             "docs/*.md" README.md SECURITY.md CONTRIBUTING.md
-
-  # The required status check for this workflow in the "Protect main" ruleset: one stable name,
-  # whatever the matrix holds. It runs even when a job it needs fails, and then fails itself.
-  result:
-    name: Docs CI result
-    needs: [markdown]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Fail if a job failed or was cancelled
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: exit 1
