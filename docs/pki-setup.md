@@ -12,15 +12,15 @@ It produces four things, which you pass to the Helm chart:
 | `$INT_KEY_URI` | KMS URI of the intermediate key, e.g. `awskms:key-id=mrk-…` | No |
 | `admin-provisioner.json` | The first admin provisioner (public key + password-encrypted private key) | No, but keep its **password** in your password manager |
 
-The CA's private keys are created inside AWS KMS and never leave it. Run this from an operator
-workstation, not from the cluster: the step-ca image has no `step` CLI, and creating a root is a
-deliberate act.
+The CA's private keys are created inside AWS KMS, by Terraform (`terraform/step-ca`), and never
+leave it. Run this from an operator workstation, not from the cluster: the step-ca image has no
+`step` CLI, and creating a root is a deliberate act.
 
 ## Before you start
 
-You need `aws`, `step` and `step-kms-plugin` (0.17.0, the same version as in the step-ca image), plus
-`jq` and `openssl` from your system's package manager. The repository's `mise.toml` pins the first
-three:
+You need `terraform`, `aws`, `step` and `step-kms-plugin` (0.17.0, the same version as in the
+step-ca image), plus `jq` and `openssl` from your system's package manager. The repository's
+`mise.toml` pins the first four:
 
 ```bash
 mise install
@@ -34,7 +34,8 @@ mkdir -p ~/step-ca-pki && cd ~/step-ca-pki
 
 Point the AWS CLI and `step` at the right KMS.
 
-**Production** (real AWS KMS), with credentials for the role allowed to create and use the keys:
+**Production** (real AWS KMS), with credentials for the role allowed to create and use the keys,
+and the variables of [production-aws.md](production-aws.md#prerequisites) (`REPO`, `TF_ENV`...):
 
 ```bash
 export AWS_REGION=eu-west-1
@@ -48,19 +49,32 @@ guide creates, in `~/step-ca-local` instead of `~/step-ca-pki`:
 . ~/step-ca-local/floci.env
 ```
 
-`step` and `step-kms-plugin` use the AWS SDK, so they follow the same variables as the `aws` CLI.
+`step`, `step-kms-plugin` and Terraform's AWS provider use the AWS SDK, so they follow the same
+variables as the `aws` CLI.
+
+`terraform/step-ca` needs the EKS cluster to exist (it places the database next to it): create it
+first ([production-aws.md](production-aws.md#the-eks-cluster), or step 3 of the local guide).
 
 ## 1. Choose the key types, root source and lifetimes
 
-These choices can't be changed once the keys and certificates exist. Set them as variables; the
-rest of the procedure uses them.
+These choices can't be changed once the keys and certificates exist. The key types and the root
+source go in `terraform/step-ca/$TF_ENV.tfvars`, before its first apply:
+
+```hcl
+ca_name = "Example Corp"
+
+# Key types. One of: ECC_NIST_P256, ECC_NIST_P384, RSA_2048, RSA_3072, RSA_4096.
+key_spec_root         = "ECC_NIST_P256"
+key_spec_intermediate = "ECC_NIST_P256"
+
+# Path A (new root in KMS): true. Path B (existing root): false.
+create_root_key = true
+```
+
+The rest are shell variables, used by the commands below:
 
 ```bash
 CA_NAME="Example Corp"
-
-# Key types. One of: ECC_NIST_P256, ECC_NIST_P384, RSA_2048, RSA_3072, RSA_4096.
-KEY_SPEC_ROOT=ECC_NIST_P256
-KEY_SPEC_INT=ECC_NIST_P256
 
 # Lifetimes, as hours (h). Examples: 20 years = 175200h, 10 years = 87600h, 5 years = 43800h.
 ROOT_NOT_AFTER=175200h
@@ -88,28 +102,32 @@ How to choose:
 
 ## 2. Create the KMS keys
 
-All keys are created as **multi-Region** keys so they can be replicated to a second region for
-disaster recovery (see [production-aws.md](production-aws.md#optional-disaster-recovery-in-a-second-region)).
+`terraform/step-ca` creates the keys (`alias/step-ca-intermediate`, and `alias/step-ca-root` on
+path A), with the rest of step-ca's AWS resources: its IAM role and its database
+([production-aws.md](production-aws.md) steps 2 to 4 explain them). The keys are **multi-Region**,
+so they can be replicated to a second region for disaster recovery (see
+[production-aws.md](production-aws.md#optional-disaster-recovery-in-a-second-region)).
 
-Intermediate key (both paths):
+The root key signs the certificates in step 3A, so enable it for this apply:
 
 ```bash
-INT_KEY_ID=$(aws kms create-key --key-spec "$KEY_SPEC_INT" --key-usage SIGN_VERIFY --multi-region \
-  --description "$CA_NAME intermediate CA" --query KeyMetadata.KeyId --output text)
-aws kms create-alias --alias-name alias/step-ca-intermediate --target-key-id "$INT_KEY_ID"
-INT_KEY_URI="awskms:key-id=$INT_KEY_ID"
+terraform -chdir=$REPO/terraform/step-ca init -reconfigure -backend-config=$TF_ENV.s3.tfbackend
+terraform -chdir=$REPO/terraform/step-ca apply -var-file=$TF_ENV.tfvars -var root_key_enabled=true
+```
+
+On path B there is no root key: leave out `-var root_key_enabled=true`.
+
+Read the key IDs from Terraform; the commands below use them:
+
+```bash
+INT_KEY_ID=$(terraform -chdir=$REPO/terraform/step-ca output -raw intermediate_key_id)
+INT_KEY_URI=$(terraform -chdir=$REPO/terraform/step-ca output -raw intermediate_key_uri)
+ROOT_KEY_ID=$(terraform -chdir=$REPO/terraform/step-ca output -raw root_key_id)   # path A
 echo "$INT_KEY_URI"
 ```
 
-Root key (path A only):
-
-```bash
-ROOT_KEY_ID=$(aws kms create-key --key-spec "$KEY_SPEC_ROOT" --key-usage SIGN_VERIFY --multi-region \
-  --description "$CA_NAME root CA" --query KeyMetadata.KeyId --output text)
-aws kms create-alias --alias-name alias/step-ca-root --target-key-id "$ROOT_KEY_ID"
-```
-
-Write both IDs down; you need them for renewals and for the key policies.
+Terraform refuses to delete or replace either key (`prevent_destroy`), so a `terraform destroy` or
+a changed key type fails instead of ending the PKI.
 
 ## 3A. Path A: new self-signed root
 
@@ -223,13 +241,14 @@ Keep `root_ca.crt`, `intermediate_ca.crt`, `admin-provisioner.json` and the key 
 
 ## Protect the root key (path A, production)
 
-After this ceremony, nothing needs the root key until the next renewal. Disable it:
+After this ceremony, nothing needs the root key until the next renewal. Disable it, by applying
+without `root_key_enabled`:
 
 ```bash
-aws kms disable-key --key-id "$ROOT_KEY_ID"
+terraform -chdir=$REPO/terraform/step-ca apply -var-file=$TF_ENV.tfvars
 ```
 
-Re-enable it (`aws kms enable-key`) only for a renewal. The key policies in
+Re-enable it (`-var root_key_enabled=true`) only for a renewal. The key policies in
 [production-aws.md](production-aws.md#3-key-policies) also make sure step-ca itself can never use it.
 
 ## Renewing the intermediate
@@ -240,9 +259,11 @@ Do this well before `intermediate_ca.crt` expires:
 step certificate inspect intermediate_ca.crt --short   # shows "to:" (expiry)
 ```
 
-1. Set the variables from step 1 again, plus `ROOT_KEY_ID` and `INT_KEY_ID`/`INT_KEY_URI`.
-2. Path A: `aws kms enable-key --key-id "$ROOT_KEY_ID"`, re-run the intermediate command from
-   step 3A (same key, new certificate), then disable the root key again.
+1. Set the variables from step 1 again, and read `ROOT_KEY_ID`, `INT_KEY_ID` and `INT_KEY_URI`
+   from Terraform (step 2).
+2. Path A: enable the root key (the apply of step 2, with `-var root_key_enabled=true`), re-run the
+   intermediate command from step 3A (same key, new certificate), then disable it again (the apply
+   without it, as in [Protect the root key](#protect-the-root-key-path-a-production)).
    Path B: re-run the CSR command from step 3B and have the existing root sign it again.
 3. Run the checks in step 4.
 4. Roll it out. Add `-n <namespace>` if the release isn't in your current namespace (in

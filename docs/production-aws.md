@@ -10,198 +10,175 @@ This guide deploys step-ca on Amazon EKS with:
 Everything is in one AWS account. The KMS keys are multi-Region so they can be replicated for
 disaster recovery.
 
-> This guide hasn't been run against AWS yet. Steps 1 to 4 run as written in the local guide
-> ([local-development.md](local-development.md)), against an emulated AWS account (Floci) that
-> enforces IAM and key policies; steps 6 and 7 run there with local values. Expect to adjust details
+> This guide hasn't been run against AWS yet. The Terraform code and steps 1 to 4 run as written in
+> the local guide ([local-development.md](local-development.md)), against an emulated AWS account
+> (Floci) that enforces IAM and key policies; steps 6 and 7 run there with local values. Expect to adjust details
 > on the first run on AWS: the load balancer, real IAM and CloudTrail haven't been exercised.
 
 ## Prerequisites
 
 In AWS:
 
-- An EKS cluster with:
-  - the **EKS Pod Identity Agent** add-on (`aws eks create-addon --cluster-name $CLUSTER --addon-name eks-pod-identity-agent`);
-  - the **AWS Load Balancer Controller** installed.
-- An **RDS for PostgreSQL** instance (PostgreSQL 16 or later) whose security group accepts port
-  5432 from the cluster's nodes or pods.
+- A **VPC** with private subnets in at least two Availability Zones, with outbound internet access
+  (NAT) for pulling images. The cluster and the database go into these subnets. Tag them
+  `kubernetes.io/role/internal-elb=1`: the AWS Load Balancer Controller places step-ca's internal
+  Network Load Balancer only in subnets with that tag.
+- An **S3 bucket** for Terraform's state.
 - **AWS CloudTrail** enabled (it is by default for management events, which include KMS `Sign`).
 
-On the operator workstation:
+On the operator workstation, with a checkout of this repository:
 
-- `kubectl` and `helm` pointing at the cluster;
-- `aws`, `step`, `step-kms-plugin` (`mise install` from the repository root);
-- `jq`, `openssl`, `psql` (or run `psql` in a pod, as shown in step 4).
+- `terraform`, `aws`, `step`, `step-kms-plugin`, `helm` (`mise install` from the repository root);
+- `kubectl`, `jq`, `openssl`;
+- AWS credentials allowed to create the resources below.
 
-Set these variables; the commands below use them:
+Terraform creates every AWS resource: `terraform/eks` the cluster, and `terraform/step-ca` the CA's
+keys, step-ca's IAM role and its database. Each runs once per environment, with a variables file
+and a state backend file of your own, made from the examples next to them:
 
 ```bash
+cd terraform/eks
+cp production.tfvars.example production.tfvars
+cp production.s3.tfbackend.example production.s3.tfbackend
+cd ../step-ca
+cp production.tfvars.example production.tfvars
+cp production.s3.tfbackend.example production.s3.tfbackend
+cd ../..
+```
+
+Fill them in: your subnets, admins and state bucket, and for step-ca the choices of
+[pki-setup.md](pki-setup.md) step 1. Both `production.*` files are git-ignored.
+
+In `terraform/eks/production.tfvars`, `admin_principal_arns` must include your own IAM role: the
+cluster's creator gets no access of its own. Give the role's ARN
+(`arn:aws:iam::<account>:role/<name>`), not the `assumed-role` session ARN that
+`aws sts get-caller-identity` prints.
+
+Set these variables, from the repository root; the commands below use them:
+
+```bash
+export REPO=$PWD TF_ENV=production
 export AWS_REGION=eu-west-1
 export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-export CLUSTER=my-eks-cluster
+export CLUSTER=step-ca          # cluster_name in both production.tfvars
 export NAMESPACE=kerckhoffslabs
+```
+
+`TF_ENV` picks the variables and backend files (`$TF_ENV.tfvars`, `$TF_ENV.s3.tfbackend`), so the
+Terraform commands in these guides are the same locally and in production. Every `init` has
+`-reconfigure`: a checkout used for the local guide too switches state backends without copying
+Floci's state into your bucket.
+
+### The EKS cluster
+
+```bash
+terraform -chdir=$REPO/terraform/eks init -reconfigure -backend-config=$TF_ENV.s3.tfbackend
+terraform -chdir=$REPO/terraform/eks apply -var-file=$TF_ENV.tfvars
+aws eks update-kubeconfig --name $CLUSTER
 kubectl create namespace $NAMESPACE
+```
+
+The cluster has a managed node group and the `vpc-cni`, `coredns`, `kube-proxy` and
+`eks-pod-identity-agent` add-ons. Only the principals in `admin_principal_arns` can use the
+Kubernetes API (access entries). The API endpoint is private by default and accepts only the
+networks in `endpoint_private_access_cidrs`: run `kubectl` and `helm` from one of them. A public
+endpoint (`endpoint_public_access`) is limited to `endpoint_public_access_cidrs`.
+
+Install the **AWS Load Balancer Controller**, which creates step-ca's Network Load Balancer.
+Terraform created its IAM role and bound it to the controller's ServiceAccount through Pod Identity,
+so the chart needs no role annotation. The chart version ships the controller version of the
+policy in `terraform/eks` (`aws-load-balancer-controller-iam-policy-v3.7.1.json`): upgrade both
+together.
+
+```bash
+VPC_ID=$(aws eks describe-cluster --name $CLUSTER --query cluster.resourcesVpcConfig.vpcId --output text)
+helm repo add eks https://aws.github.io/eks-charts
+helm install aws-load-balancer-controller eks/aws-load-balancer-controller -n kube-system \
+  --version 3.7.1 --set clusterName=$CLUSTER --set region=$AWS_REGION --set vpcId=$VPC_ID \
+  --set serviceAccount.name=aws-load-balancer-controller
 ```
 
 ## 1. Create the PKI in AWS KMS
 
-Follow [pki-setup.md](pki-setup.md) with real AWS credentials (no `AWS_ENDPOINT_URL`). Choose the key
-types, the root source (path A or B) and the lifetimes there. Keep `ROOT_KEY_ID` (path A),
-`INT_KEY_ID` and `INT_KEY_URI` in your shell, and the output files at hand.
-
-```bash
-INT_KEY_ARN=$(aws kms describe-key --key-id "$INT_KEY_ID" --query KeyMetadata.Arn --output text)
-ROOT_KEY_ARN=$(aws kms describe-key --key-id "$ROOT_KEY_ID" --query KeyMetadata.Arn --output text)  # path A
-```
+Follow [pki-setup.md](pki-setup.md) with real AWS credentials (no `AWS_ENDPOINT_URL`). Its step 2
+applies `terraform/step-ca`, which creates the keys and everything in steps 2 to 4 below: those
+steps explain what it created, and step 4 finishes the database. Keep `INT_KEY_URI` in your shell,
+and the output files at hand.
 
 ## 2. IAM role for step-ca (EKS Pod Identity)
 
-Trust policy, letting EKS Pod Identity hand the role to pods:
+`terraform/step-ca` creates the `step-ca` role (`iam.tf`):
 
-```bash
-cat > step-ca-trust.json <<'EOF'
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Principal": {"Service": "pods.eks.amazonaws.com"},
-      "Action": ["sts:AssumeRole", "sts:TagSession"]
-    }
-  ]
-}
-EOF
-aws iam create-role --role-name step-ca --assume-role-policy-document file://step-ca-trust.json
-```
-
-Permissions, limited to the intermediate key. They take effect because the key policies in step 3
-keep AWS's default statement that lets IAM policies grant access to the key:
-
-```bash
-cat > step-ca-kms.json <<EOF
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": ["kms:Sign", "kms:GetPublicKey"],
-      "Resource": "${INT_KEY_ARN}"
-    }
-  ]
-}
-EOF
-aws iam put-role-policy --role-name step-ca --policy-name step-ca-kms --policy-document file://step-ca-kms.json
-```
-
-Bind the role to the chart's ServiceAccount. The chart names it after the Helm release; this guide
-installs the release as `step-ca`, so the ServiceAccount is `step-ca`. Use your release name here if
-it differs:
-
-```bash
-aws eks create-pod-identity-association --cluster-name $CLUSTER \
-  --namespace $NAMESPACE --service-account step-ca \
-  --role-arn arn:aws:iam::${ACCOUNT_ID}:role/step-ca
-```
+- **Trust policy**: EKS Pod Identity (`pods.eks.amazonaws.com`) may hand it to pods.
+- **Permissions**: `kms:Sign` and `kms:GetPublicKey` on the intermediate key only (and its
+  disaster-recovery replicas, below). They take effect because the key policies in step 3 keep
+  AWS's default statement that lets IAM policies grant access to the key.
+- **Pod Identity association**: the role goes to the ServiceAccount `step-ca` in `$NAMESPACE`
+  (`service_account` and `namespace` in the variables). The chart names the ServiceAccount after
+  the Helm release, and this guide installs the release as `step-ca`: change `service_account` if
+  yours differs.
 
 To use IRSA instead, give the role an OIDC trust policy and set
 `serviceAccount.annotations."eks.amazonaws.com/role-arn"` in your values.
 
 ## 3. Key policies
 
-Key policies are the KMS-side control. Both keep AWS's default statement (`EnableIamPolicies`), which
-lets IAM policies in this account grant access to the key. That's what makes the step-ca role's
-policy from step 2 work, and it keeps your administrators' IAM access to the keys. Without it, only
-principals named in the key policy could use the key, and a mistake could lock everyone out.
+Key policies are the KMS-side control (`kms.tf`). Both keep AWS's default statement
+(`EnableIamPolicies`), which lets IAM policies in this account grant access to the key. That's what
+makes the step-ca role's policy from step 2 work, and it keeps your administrators' IAM access to
+the keys. Without it, only principals named in the key policy could use the key, and a mistake could
+lock everyone out.
 
-The intermediate key also names the step-ca role explicitly, limited to signing and reading the
-public key:
+- **The intermediate key** also names the step-ca role explicitly (`StepCaSigns`), limited to
+  signing and reading the public key.
+- **The root key** (path A) explicitly denies the step-ca role everything (`NeverStepCa`). An
+  explicit deny wins over any IAM policy, so step-ca can never use the root, even if someone later
+  grants it too much. The root key is also disabled except during the ceremony and renewals
+  (`root_key_enabled`, see [pki-setup.md](pki-setup.md#protect-the-root-key-path-a-production)).
 
-```bash
-cat > intermediate-key-policy.json <<EOF
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Sid": "EnableIamPolicies",
-      "Effect": "Allow",
-      "Principal": {"AWS": "arn:aws:iam::${ACCOUNT_ID}:root"},
-      "Action": "kms:*",
-      "Resource": "*"
-    },
-    {
-      "Sid": "StepCaSigns",
-      "Effect": "Allow",
-      "Principal": {"AWS": "arn:aws:iam::${ACCOUNT_ID}:role/step-ca"},
-      "Action": ["kms:Sign", "kms:GetPublicKey"],
-      "Resource": "*"
-    }
-  ]
-}
-EOF
-aws kms put-key-policy --key-id "$INT_KEY_ID" --policy-name default --policy file://intermediate-key-policy.json
-```
-
-The root key (path A) explicitly denies the step-ca role everything. An explicit deny wins over any
-IAM policy, so step-ca can never use the root, even if someone later grants it too much:
-
-```bash
-cat > root-key-policy.json <<EOF
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Sid": "EnableIamPolicies",
-      "Effect": "Allow",
-      "Principal": {"AWS": "arn:aws:iam::${ACCOUNT_ID}:root"},
-      "Action": "kms:*",
-      "Resource": "*"
-    },
-    {
-      "Sid": "NeverStepCa",
-      "Effect": "Deny",
-      "Principal": {"AWS": "arn:aws:iam::${ACCOUNT_ID}:role/step-ca"},
-      "Action": "kms:*",
-      "Resource": "*"
-    }
-  ]
-}
-EOF
-aws kms put-key-policy --key-id "$ROOT_KEY_ID" --policy-name default --policy file://root-key-policy.json
-aws kms disable-key --key-id "$ROOT_KEY_ID"
-```
-
-KMS checks that every principal in a key policy exists, which is why the step-ca role is created
-first (step 2).
+Both keys have `prevent_destroy`: Terraform refuses any plan that would delete or replace them, such
+as `terraform destroy` or a changed key type.
 
 ## 4. Database on RDS
 
-Create a dedicated role and database. Connect as the RDS master user, for example from a throwaway
-pod inside the cluster:
+`terraform/step-ca` creates a dedicated RDS for PostgreSQL instance (`rds.tf`), in the cluster's
+subnets, reachable on port 5432 from the cluster security group only. Its master user is `postgres`,
+with a password RDS generates and keeps in Secrets Manager. It also generates the password of the
+`stepca` role and stores it in Secrets Manager, without it ever being in Terraform's state.
+
+Create the role and database inside PostgreSQL, from a throwaway pod (the instance is private).
+Show the two passwords first:
 
 ```bash
-RDS_HOST=stepca.abcdefghijkl.eu-west-1.rds.amazonaws.com
+RDS_HOST=$(terraform -chdir=$REPO/terraform/step-ca output -raw db_host)
+aws secretsmanager get-secret-value --query SecretString --output text \
+  --secret-id "$(terraform -chdir=$REPO/terraform/step-ca output -raw db_master_secret_arn)" \
+  | jq -r .password
+aws secretsmanager get-secret-value --query SecretString --output text \
+  --secret-id "$(terraform -chdir=$REPO/terraform/step-ca output -raw db_stepca_secret_arn)"
 kubectl -n $NAMESPACE run psql --rm -it --image=postgres:18 --restart=Never -- \
   psql "host=$RDS_HOST user=postgres dbname=postgres sslmode=require"
 ```
 
+`psql` asks for the master password (the first one). Then, with the `stepca` password (the second):
+
 ```sql
-CREATE ROLE stepca LOGIN PASSWORD 'choose-a-long-random-password';
+CREATE ROLE stepca LOGIN PASSWORD 'the-stepca-password';
 GRANT stepca TO postgres;
 CREATE DATABASE stepca OWNER stepca;
 ```
 
 The `GRANT` is needed because the RDS master user isn't a real superuser: since PostgreSQL 16 it
-must be a member of a role to create a database owned by it. Replace `postgres` with your master
-user's name if it differs.
+must be a member of a role to create a database owned by it.
 
 step-ca creates its own tables on first start.
 
-Store the password in a Secret. Use a leading space or `read -s` so it doesn't land in your shell
-history:
+Give step-ca the `stepca` password in a Secret:
 
 ```bash
-read -rs DB_PASSWORD
-kubectl -n $NAMESPACE create secret generic step-ca-db --from-literal=password="$DB_PASSWORD"
-unset DB_PASSWORD
+kubectl -n $NAMESPACE create secret generic step-ca-db --from-literal=password="$(
+  aws secretsmanager get-secret-value --query SecretString --output text \
+    --secret-id "$(terraform -chdir=$REPO/terraform/step-ca output -raw db_stepca_secret_arn)")"
 ```
 
 Give step-ca the RDS certificate authorities so it can verify the database's certificate
@@ -212,8 +189,10 @@ curl -fsSo rds-ca.pem https://truststore.pki.rds.amazonaws.com/global/global-bun
 kubectl -n $NAMESPACE create configmap rds-ca-bundle --from-file=ca.pem=rds-ca.pem
 ```
 
-If you manage the password elsewhere (for example an RDS-managed password in Secrets Manager, synced
-by External Secrets into `step-ca-db`), only the Secret's name and key matter to the chart.
+To rotate the `stepca` password, bump `secret_string_wo_version` in `rds.tf`, apply, then run
+`ALTER ROLE stepca PASSWORD '...'` and update the Secret. If you sync the password some other way
+(for example External Secrets from Secrets Manager into `step-ca-db`), only the Secret's name and
+key matter to the chart.
 
 ## 5. Image pull secret (private GHCR package only)
 
@@ -374,16 +353,19 @@ key ID is the same; only the region differs.
 
 ```bash
 DR_REGION=eu-central-1
+INT_KEY_ID=$(terraform -chdir=$REPO/terraform/step-ca output -raw intermediate_key_id)
 aws kms replicate-key --key-id "$INT_KEY_ID" --replica-region $DR_REGION \
-  --policy file://intermediate-key-policy.json
+  --policy "$(aws kms get-key-policy --key-id "$INT_KEY_ID" --query Policy --output text)"
 ```
 
-Allow the step-ca role to use the replica too, by adding its ARN to `step-ca-kms.json` and running
-`put-role-policy` again:
+Allow the step-ca role to use the replica too: add its ARN to `intermediate_replica_key_arns` in
+`production.tfvars`, and apply `terraform/step-ca` again:
 
 ```text
-"Resource": ["<INT_KEY_ARN>", "arn:aws:kms:<DR_REGION>:<ACCOUNT_ID>:key/<INT_KEY_ID>"]
+intermediate_replica_key_arns = ["arn:aws:kms:<DR_REGION>:<ACCOUNT_ID>:key/<INT_KEY_ID>"]
 ```
+
+The replica itself isn't managed by Terraform.
 
 A step-ca deployment in that region uses the same certificates, the same `INT_KEY_URI`, and
 `kms.region: <DR_REGION>`. Certificates it issues chain to the same root.

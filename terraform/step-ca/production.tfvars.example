@@ -1,0 +1,26 @@
+# Copy to production.tfvars (git-ignored) and adjust. See docs/pki-setup.md and
+# docs/production-aws.md. The key choices can't be changed after the first apply.
+cluster_name = "step-ca"
+ca_name      = "Example Corp"
+# One of ECC_NIST_P256, ECC_NIST_P384, RSA_2048, RSA_3072, RSA_4096. RSA for Microsoft Intune.
+key_spec_root         = "ECC_NIST_P256"
+key_spec_intermediate = "ECC_NIST_P256"
+# false for path B: an existing root outside KMS signs the intermediate.
+create_root_key = true
+# Leave false: enable the root key on the command line, for the ceremony and renewals only.
+root_key_enabled = false
+# Disaster recovery: ARNs of replicas of the intermediate key (production-aws.md).
+intermediate_replica_key_arns = []
+
+db_instance_class        = "db.t4g.small"
+db_multi_az              = true
+db_backup_retention_days = 14
+db_deletion_protection   = true
+# Only if the cluster's subnets aren't all private, or its nodes don't carry the cluster security
+# group (self-managed nodes, custom launch templates):
+# db_subnet_ids                 = ["subnet-...", "subnet-..."]
+# db_allowed_security_group_ids = ["sg-..."]
+
+tags = {
+  Project = "pki"
+}

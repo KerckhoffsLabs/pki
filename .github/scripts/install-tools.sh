@@ -2,12 +2,13 @@
 # Installs CI tools from their official release downloads, verified against sha256 hashes pinned
 # here, without third-party GitHub Actions.
 #
-# Usage: .github/scripts/install-tools.sh <tool>...   tools: helm, kubeconform
+# Usage: .github/scripts/install-tools.sh <tool>...   tools: helm, kubeconform, terraform
 #
 # Versions must match mise.toml (used for local development); the script fails if they drift.
 # To bump a tool: change it in mise.toml and here, taking the hashes from the project's published
 # checksums (helm: https://get.helm.sh/helm-<version>-linux-<arch>.tar.gz.sha256sum,
-# kubeconform: the CHECKSUMS file of the GitHub release).
+# kubeconform: the CHECKSUMS file of the GitHub release, terraform:
+# https://releases.hashicorp.com/terraform/<version>/terraform_<version>_SHA256SUMS).
 #
 # markdownlint-cli2 isn't installed here: CI runs its official image, pinned by digest, in
 # ci-docs.yml.
@@ -23,6 +24,12 @@ KUBECONFORM_VERSION=0.8.0
 declare -A KUBECONFORM_SHA256=(
   [amd64]=9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
   [arm64]=1f53fc8e81258197a35e8603054162a5af1de8c5af13746c71ab680d9534ed87
+)
+
+TERRAFORM_VERSION=1.17.3
+declare -A TERRAFORM_SHA256=(
+  [amd64]=c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510
+  [arm64]=f776c79bfd8ab9c2ddef36a2a2c27b8b44f9cd0ab56f7e6ce1e39e5884a985db
 )
 
 [[ "$#" -gt 0 ]] || { echo "usage: $0 <tool>..." >&2; exit 2; }
@@ -69,6 +76,13 @@ for tool in "$@"; do
       tar -xzf "$work/kubeconform.tar.gz" -C "$work" kubeconform
       install -m 0755 "$work/kubeconform" "$bin_dir/kubeconform"
       ;;
+    terraform)
+      check_mise_pin terraform "$TERRAFORM_VERSION"
+      download "https://releases.hashicorp.com/terraform/$TERRAFORM_VERSION/terraform_${TERRAFORM_VERSION}_linux_$arch.zip" \
+        "${TERRAFORM_SHA256[$arch]}" terraform.zip
+      unzip -q "$work/terraform.zip" terraform -d "$work"
+      install -m 0755 "$work/terraform" "$bin_dir/terraform"
+      ;;
     *)
       echo "unknown tool: $tool" >&2
       exit 2
@@ -83,6 +97,7 @@ for tool in "$@"; do
   case "$tool" in
     helm) echo "helm $("$bin_dir/helm" version --short)" ;;
     kubeconform) echo "kubeconform $("$bin_dir/kubeconform" -v)" ;;
+    terraform) "$bin_dir/terraform" version | head -1 ;;
     *)
       echo "unknown tool: $tool" >&2
       exit 2

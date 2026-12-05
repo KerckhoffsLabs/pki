@@ -1,0 +1,6 @@
+# State in Floci's S3, in the bucket the local guide creates.
+bucket         = "pki-terraform-state"
+key            = "pki/eks.tfstate"
+region         = "us-east-1"
+use_lockfile   = true
+use_path_style = true

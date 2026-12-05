@@ -1,0 +1,6 @@
+# Terraform: working directories, state, and the production files made from the *.example ones.
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform/*/production.tfvars
+terraform/*/production.s3.tfbackend

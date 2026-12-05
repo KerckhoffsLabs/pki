@@ -1,0 +1,19 @@
+# Copy to production.tfvars (git-ignored) and adjust. See docs/production-aws.md.
+cluster_name = "step-ca"
+# The existing VPC's private subnets, in at least two Availability Zones.
+subnet_ids = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+# The Kubernetes API stays private. List the networks kubectl and helm run from (a bastion, a CI
+# runner, a VPN): the cluster security group only lets in the nodes otherwise.
+endpoint_public_access        = false
+endpoint_private_access_cidrs = ["10.0.0.0/16"]
+# Or a public endpoint, limited to your networks:
+# endpoint_public_access       = true
+# endpoint_public_access_cidrs = ["203.0.113.0/24"]
+node_instance_types    = ["t3.medium"]
+# The IAM roles of the people who administer the cluster, yours included: the cluster's creator
+# gets no access of its own. Role ARNs (arn:aws:iam::<account>:role/<name>), not the
+# arn:aws:sts::...:assumed-role/... session ARN that `aws sts get-caller-identity` prints.
+admin_principal_arns = ["arn:aws:iam::123456789012:role/platform-admin"]
+tags = {
+  Project = "pki"
+}
