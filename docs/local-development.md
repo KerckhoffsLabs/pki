@@ -505,18 +505,13 @@ keys in `floci_floci-data`, the cluster, the database and the registry in `floci
 helm uninstall step-ca
 ```
 
-To remove everything, including the CA keys: delete the database, its security group and the
-cluster, stop Floci and delete its volumes, then the working directory. The database's security
-group goes before the cluster: it refers to the cluster's security group, which can't be deleted
-while it does.
+To remove everything, including the CA keys: destroy step-ca's AWS resources then the cluster,
+stop Floci and delete its volumes, then the working directory.
 
 ```bash
-aws rds delete-db-instance --db-instance-identifier step-ca --skip-final-snapshot
-aws rds wait db-instance-deleted --db-instance-identifier step-ca
-aws ec2 delete-security-group --group-id "$(aws ec2 describe-security-groups \
-  --filters Name=group-name,Values=step-ca-db --query 'SecurityGroups[0].GroupId' --output text)"
-aws eks delete-cluster --name $CLUSTER
-aws eks wait cluster-deleted --name $CLUSTER
+terraform -chdir=$REPO/terraform/step-ca state rm aws_kms_key.intermediate 'aws_kms_key.root[0]'
+terraform -chdir=$REPO/terraform/step-ca destroy -var-file=$TF_ENV.tfvars
+terraform -chdir=$REPO/terraform/eks destroy -var-file=$TF_ENV.tfvars
 docker ps -aq --filter name=floci-aws- | xargs -r docker rm -f
 docker compose -f docs/dev/compose.yaml down -v
 docker volume ls -q --filter name=floci-aws- | xargs -r docker volume rm
@@ -525,9 +520,10 @@ docker logout $ACCOUNT_ID.dkr.ecr.$AWS_REGION.localhost:4566
 rm -rf ~/step-ca-local
 ```
 
-This deletes the AWS resources with the CLI rather than `terraform destroy`: Terraform refuses to
-delete the CA keys (`prevent_destroy`), and Floci's volume, which holds them and Terraform's state,
-goes anyway.
+`terraform destroy` refuses to delete the CA keys (`prevent_destroy`), so the first command makes
+Terraform forget them; they go with Floci's volume. **Local only:** never do this in production,
+where `prevent_destroy` is what keeps a mistake from deleting the CA. step-ca goes before the
+cluster: its database's security group refers to the cluster's.
 
 Floci keeps the containers, volumes and networks it created (its registry, and the volumes of
 deleted clusters and databases), hence the `floci-aws-` filters.
