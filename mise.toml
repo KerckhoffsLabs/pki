@@ -6,6 +6,7 @@ helm = "4.3.1"
 step = "0.31.0"
 "ubi:smallstep/step-kms-plugin" = "0.17.0"
 aws-cli = "2.40.0"
+terraform = "1.17.3"
 kubeconform = "0.8.0"
 markdownlint-cli2 = "0.24.0"
 # SCEP test client for the local Intune walkthrough (docs/local-development.md).
