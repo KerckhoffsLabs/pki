@@ -38,7 +38,7 @@ Set these variables; the commands below use them:
 export AWS_REGION=eu-west-1
 export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 export CLUSTER=my-eks-cluster
-export NAMESPACE=step-ca
+export NAMESPACE=kerckhoffslabs
 kubectl create namespace $NAMESPACE
 ```
 

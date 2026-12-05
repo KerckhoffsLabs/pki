@@ -13,8 +13,8 @@ intune:
   tenantId: 00000000-0000-0000-0000-000000000000
   clientId: 00000000-0000-0000-0000-000000000000
   # The Intune mock from docs/dev/intune-mock.yaml. resourceUrl and appId stay at their defaults.
-  authorityHost: https://intune-mock.step-ca.svc:8443/
-  graphUrl: https://intune-mock.step-ca.svc:8443/
+  authorityHost: https://intune-mock.kerckhoffslabs.svc:8443/
+  graphUrl: https://intune-mock.kerckhoffslabs.svc:8443/
 
 secrets:
   existingSecret: step-intune-secrets
@@ -25,7 +25,7 @@ tls:
 # Only step-ca may call /validate and /notify (mTLS): its root, and one of its dnsNames.
 clientAuth:
   caConfigMap: step-ca-certs
-  dnsNames: [step-ca.step-ca.svc]
+  dnsNames: [step-ca.kerckhoffslabs.svc]
 
 # The mock's certificate is issued by the local CA: trust its root (the step-ca chart's ConfigMap).
 extraCACerts:

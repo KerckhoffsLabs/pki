@@ -3,7 +3,7 @@
 # where real devices enroll. See docs/local-development.md.
 #
 # Needs the image pushed to Floci's ECR (intune-mock:dev) and the TLS Secret intune-mock-tls, both
-# created by the local guide, in the step-ca namespace.
+# created by the local guide, in the kerckhoffslabs namespace.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -38,7 +38,7 @@ spec:
               value: /etc/intune-mock/tls/tls.key
             # Must be the address the bridge uses (intune.authorityHost in values-local.yaml).
             - name: MOCK_BASE_URL
-              value: https://intune-mock.step-ca.svc:8443
+              value: https://intune-mock.kerckhoffslabs.svc:8443
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

@@ -82,7 +82,7 @@ export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_PAGER
 # The local cluster's kubeconfig, apart from ~/.kube/config.
 export KUBECONFIG=$HOME/step-ca-local/kubeconfig
 # The production guide's variables.
-export ACCOUNT_ID=000000000000 CLUSTER=step-ca-local NAMESPACE=step-ca PKI=$HOME/step-ca-local
+export ACCOUNT_ID=000000000000 CLUSTER=step-ca-local NAMESPACE=kerckhoffslabs PKI=$HOME/step-ca-local
 EOF
 chmod 600 floci.env
 . ./floci.env
@@ -179,8 +179,8 @@ kubectl rollout status deployment/step-ca
 kubectl logs deployment/step-ca | grep -E "Migrated|super admin|Serving"
 ```
 
-Keep the release name `step-ca` and the namespace `step-ca`: the local values and the Intune mock
-use the resulting names (`step-ca.step-ca.svc`).
+Keep the release name `step-ca` and the namespace `kerckhoffslabs`: the local values and the Intune
+mock use the resulting names (`step-ca.kerckhoffslabs.svc`).
 
 Expected:
 
@@ -362,8 +362,8 @@ kubectl rollout status deployment/step-intune
 
 `values-local.yaml` points the bridge at the mock, makes it trust the local root, and turns on
 mutual TLS: the bridge answers `/validate` and `/notify` only to step-ca's own certificate
-(`step-ca.step-ca.svc`), and its `starting` log line shows `mtls=true`. Its log also warns that the
-Microsoft endpoints aren't Microsoft's: expected here.
+(`step-ca.kerckhoffslabs.svc`), and its `starting` log line shows `mtls=true`. Its log also warns
+that the Microsoft endpoints aren't Microsoft's: expected here.
 
 ### 7. Restart step-ca
 

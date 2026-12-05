@@ -15,8 +15,8 @@ ca:
   dnsNames:
     - localhost
     - step-ca
-    - step-ca.step-ca.svc
-    - step-ca.step-ca.svc.cluster.local
+    - step-ca.kerckhoffslabs.svc
+    - step-ca.kerckhoffslabs.svc.cluster.local
   logFormat: text
 
 kms:
