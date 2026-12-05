@@ -65,17 +65,6 @@ docs/             the guides above
 mise.toml         CLI tools used by the docs and chart tests
 ```
 
-## Chart tests
-
-```bash
-mise install
-# Pinned release. Helm 4 can't verify a plugin installed from Git, hence --verify=false.
-helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.2.1 --verify=false
-for chart in step-ca step-intune; do
-  helm unittest helm/$chart && helm/$chart/tests/checksum.sh
-done
-```
-
 ## Contributing
 
 Feedback, bug reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
