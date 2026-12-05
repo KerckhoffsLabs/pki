@@ -79,11 +79,8 @@ done
 
 Add or update the unit tests in `helm/<chart>/tests/` with every chart change.
 
-Every pull request runs the three CI workflows; each skips its checks when none of the paths it
-covers changed. A pull request merges once `CodeQL`, `SonarCloud Code Analysis`,
-`Images CI result`, `Chart CI result` and `Docs CI result` pass. When a workflow should cover
-another path, add it both to the workflow's `push` paths and to the pattern its `changes` job
-passes to `.github/scripts/changed-paths.sh`.
+Every pull request runs the three CI workflows in full. A pull request merges once `CodeQL`,
+`SonarCloud Code Analysis`, `Images CI result`, `Chart CI result` and `Docs CI result` pass.
 
 A change to a guide should have been run, at least on the local setup
 ([local-development.md](docs/local-development.md)); say in the pull request what was and wasn't
