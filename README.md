@@ -76,6 +76,10 @@ for chart in step-ca step-intune; do
 done
 ```
 
+## Contributing
+
+Feedback, bug reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Security
 
 Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md). Never in a public
