@@ -42,12 +42,13 @@ account emulated by Floci; only the values differ.
 | --- | --- | --- |
 | Addresses, DNS names, KMS and database settings | `ca.json`, rendered by the chart into a ConfigMap | `helm upgrade` |
 | Root and intermediate certificates (public) | ConfigMap from chart values | `helm upgrade` (e.g. intermediate renewal) |
-| Private keys | AWS KMS | the one-time [PKI setup](pki-setup.md) |
+| Private keys | AWS KMS, created by `terraform/step-ca` | the one-time [PKI setup](pki-setup.md) |
 | Provisioners and admins | PostgreSQL | admins, at runtime ([administration.md](administration.md)) |
 | Database password | Kubernetes Secret, given to step-ca as `PGPASSWORD` | you, outside the chart |
 | SCEP RA key (Intune only) | AWS Secrets Manager, synced to a Kubernetes Secret mounted read-only into step-ca | you, outside the chart ([intune.md](intune.md)) |
 | Bridge secrets (Intune only) | Kubernetes Secret: Entra client secret, webhook secrets | you, outside the chart |
-| AWS access | IAM role through EKS Pod Identity (dummy keys locally) | AWS IAM |
+| AWS access | IAM role through EKS Pod Identity | `terraform/step-ca` |
+| AWS resources (cluster, keys, roles, database) | Terraform state in S3 | `terraform apply`, the same code locally and in production |
 
 `ca.json` contains no secrets. That's why it can be a ConfigMap, and why the chart works the same
 with plain Helm or a GitOps tool.
@@ -77,7 +78,8 @@ everything else works.
   bootstrap admin provisioner.
 - **Local works the way production works.** Local development must not depend on anything that
   can't exist in production (file keys, a different `ca.json` layout, a code path production doesn't
-  use). The environments differ only in values.
+  use). The environments differ only in values: Helm values, and Terraform variables and backend
+  files.
 
 ## Scope
 

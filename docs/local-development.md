@@ -9,8 +9,9 @@ This guide runs the production setup of [production-aws.md](production-aws.md) o
 - **ECR**: the registry the cluster pulls the images you build from;
 - **IAM**, which Floci enforces here, so a permission mistake fails locally as it would on AWS.
 
-You create these AWS resources yourself in the first steps, as an infrastructure team would for
-production, and then follow the production guide itself. Only the differences are listed here.
+You create these AWS resources with the repository's Terraform code (`terraform/eks` and
+`terraform/step-ca`), the same code as in production, and then follow the production guide itself.
+Only the differences are listed here.
 
 Everything here is for testing only: Floci, its CA and its keys live on your machine, and the
 passwords are written to a working directory.
@@ -22,8 +23,8 @@ passwords are written to a working directory.
   Rootless Docker and Podman don't work. Tested on Linux with Docker Engine.
 - About 1 GiB of free memory for Floci, the cluster and the database.
 - `kubectl`.
-- The tools pinned in the repository's `mise.toml` (helm, step, step-kms-plugin, aws CLI), installed
-  from the repository root:
+- The tools pinned in the repository's `mise.toml` (terraform, helm, step, step-kms-plugin, aws
+  CLI), installed from the repository root:
 
   ```bash
   mise install
@@ -36,6 +37,7 @@ passwords are written to a working directory.
 From the repository root:
 
 ```bash
+export REPO=$PWD
 docker compose -f docs/dev/compose.yaml up -d
 until curl -fs http://localhost:4566/_floci/health >/dev/null; do sleep 2; done
 ```
@@ -67,6 +69,13 @@ read -r KEY_ID KEY_SECRET < <(aws iam create-access-key --user-name admin \
   --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text)
 ```
 
+Terraform puts the cluster in Floci's default subnets:
+
+```bash
+SUBNETS=$(aws ec2 describe-subnets --filters Name=default-for-az,Values=true \
+  --query 'Subnets[].SubnetId' --output json | jq -c .)
+```
+
 Write it all to a file to source in every shell that works with the local setup. It also sets the
 variables of the production guide:
 
@@ -83,6 +92,8 @@ export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_PAGER
 export KUBECONFIG=$HOME/step-ca-local/kubeconfig
 # The production guide's variables.
 export ACCOUNT_ID=000000000000 CLUSTER=step-ca-local NAMESPACE=kerckhoffslabs PKI=$HOME/step-ca-local
+# Terraform: the repository, local.tfvars and local.s3.tfbackend, and the cluster's subnets.
+export REPO=$REPO TF_ENV=local TF_VAR_subnet_ids='$SUBNETS'
 EOF
 chmod 600 floci.env
 . ./floci.env
@@ -91,23 +102,25 @@ aws sts get-caller-identity --query Arn --output text
 
 The last command prints `arn:aws:iam::000000000000:user/admin`.
 
+Create the bucket that holds Terraform's state, in Floci's S3:
+
+```bash
+aws s3api create-bucket --bucket pki-terraform-state
+```
+
 ## 3. Create the EKS cluster
 
 ```bash
-aws iam create-role --role-name eks-cluster --assume-role-policy-document \
-  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"eks.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
-SUBNETS=$(aws ec2 describe-subnets --filters Name=default-for-az,Values=true \
-  --query 'Subnets[].SubnetId' --output text | tr '\t' ,)
-aws eks create-cluster --name $CLUSTER --kubernetes-version 1.34 \
-  --role-arn arn:aws:iam::$ACCOUNT_ID:role/eks-cluster --resources-vpc-config subnetIds=$SUBNETS
-aws eks wait cluster-active --name $CLUSTER
+terraform -chdir=$REPO/terraform/eks init -backend-config=$TF_ENV.s3.tfbackend
+terraform -chdir=$REPO/terraform/eks apply -var-file=$TF_ENV.tfvars
 aws eks update-kubeconfig --name $CLUSTER
-aws eks create-addon --cluster-name $CLUSTER --addon-name eks-pod-identity-agent
 kubectl get nodes
 ```
 
-The cluster takes under a minute. `kubectl` signs in with `aws eks get-token`, so it needs
-`floci.env` sourced, like everything else in this guide.
+This is the production cluster's code (production-aws.md, "The EKS cluster"), with
+`terraform/eks/local.tfvars`: one node, a public API endpoint, and the `admin` user as the cluster's
+administrator. The cluster takes under a minute. `kubectl` signs in with `aws eks get-token`, so it
+needs `floci.env` sourced, like everything else in this guide.
 
 Create the namespace and make it the default, so the commands below need no `-n`:
 
@@ -116,17 +129,21 @@ kubectl create namespace $NAMESPACE
 kubectl config set-context --current --namespace $NAMESPACE
 ```
 
-## 4. Create the RDS instance
+## 4. Create step-ca's AWS resources
+
+This is step 2 of [pki-setup.md](pki-setup.md), done here: `terraform/step-ca` creates the CA's KMS
+keys (`RSA_2048`, for the Intune walkthrough, in `terraform/step-ca/local.tfvars`), step-ca's IAM
+role and Pod Identity association, and its RDS instance. The root key is enabled for the ceremony.
 
 ```bash
-openssl rand -hex 16 > rds-master-password && chmod 600 rds-master-password
-aws rds create-db-instance --db-instance-identifier step-ca --engine postgres --engine-version 16 \
-  --db-instance-class db.t4g.micro --allocated-storage 20 \
-  --master-username postgres --master-user-password "$(cat rds-master-password)"
-aws rds wait db-instance-available --db-instance-identifier step-ca
-RDS_HOST=$(aws rds describe-db-instances --db-instance-identifier step-ca \
-  --query 'DBInstances[0].Endpoint.Address' --output text)
-echo "export RDS_HOST=$RDS_HOST" >> floci.env
+cd ~/step-ca-local
+terraform -chdir=$REPO/terraform/step-ca init -backend-config=$TF_ENV.s3.tfbackend
+terraform -chdir=$REPO/terraform/step-ca apply -var-file=$TF_ENV.tfvars -var root_key_enabled=true
+for output in db_host:RDS_HOST root_key_id:ROOT_KEY_ID intermediate_key_id:INT_KEY_ID \
+  intermediate_key_uri:INT_KEY_URI; do
+  echo "export ${output#*:}=$(terraform -chdir=$REPO/terraform/step-ca output -raw ${output%:*})"
+done >> floci.env
+. ./floci.env
 echo "$RDS_HOST"
 ```
 
@@ -156,10 +173,12 @@ Do steps 1 to 4 of [production-aws.md](production-aws.md) as written, in `~/step
 `floci.env` sourced. Skip its prerequisites block: `floci.env` already sets the variables, and the
 namespace exists. The differences:
 
-- **Step 1** ([pki-setup.md](pki-setup.md)): work in `~/step-ca-local`, not `~/step-ca-pki`. Use
-  **path A** (new root). For the Intune walkthrough below, choose `RSA_2048` for both keys.
-- **Step 4**: `RDS_HOST` is already set (step 4 above). `psql` asks for the master password, in
-  `rds-master-password`. For the CA bundle, give step-ca Floci's CA instead of AWS's RDS bundle:
+- **Step 1** ([pki-setup.md](pki-setup.md)): work in `~/step-ca-local`, not `~/step-ca-pki`.
+  **Path A** (new root). In its step 1, set only the shell variables: the key types are already in
+  `local.tfvars`. Skip its step 2: step 4 above applied it, and `floci.env` holds the key IDs. Then
+  do steps 3A to 5, and disable the root key ("Protect the root key").
+- **Step 4**: `RDS_HOST` is already set. For the CA bundle, give step-ca Floci's CA instead of
+  AWS's RDS bundle:
 
   ```bash
   kubectl create configmap rds-ca-bundle --from-file=ca.pem=floci-ca.pem
@@ -472,7 +491,6 @@ keys in `floci_floci-data`, the cluster, the database and the registry in `floci
 | --- | --- |
 | `kubectl`: `getting credentials: exec: ...` or `You must be logged in to the server` | `floci.env` isn't sourced in this shell. |
 | Pod `ImagePullBackOff` | The image isn't in Floci's ECR: push it (step 5). |
-| `aws eks create-cluster`: `Could not connect to the endpoint URL` | Seen once, on the first cluster of a new Floci, while it started its registry. Floci created the cluster anyway: run the `wait` and carry on. |
 | No `eks-pod-identity-token` in the pod (step 6), and step-ca can't reach KMS | The Pod Identity association doesn't match the namespace and ServiceAccount (production guide, step 2), or the `eks-pod-identity-agent` add-on is missing (step 3). Fix it, then restart step-ca: credentials are injected when the pod is created. |
 | Log: `AccessDeniedException` | The IAM or key policy refuses the call, as AWS would (production guide, steps 2 and 3). |
 | step-ca can't connect to the database: certificate verification fails | The `rds-ca-bundle` ConfigMap doesn't hold Floci's CA (step 6). |
@@ -501,6 +519,10 @@ docker network ls -q --filter name=floci-aws- | xargs -r docker network rm
 docker logout $ACCOUNT_ID.dkr.ecr.$AWS_REGION.localhost:4566
 rm -rf ~/step-ca-local
 ```
+
+This deletes the AWS resources with the CLI rather than `terraform destroy`: Terraform refuses to
+delete the CA keys (`prevent_destroy`), and Floci's volume, which holds them and Terraform's state,
+goes anyway.
 
 Floci keeps the containers, volumes and networks it created (its registry, and the volumes of
 deleted clusters and databases), hence the `floci-aws-` filters.
