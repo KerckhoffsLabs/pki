@@ -1,3 +1,3 @@
-# markdownlint settings for docs/, README.md and SECURITY.md
+# markdownlint settings for docs/, README.md, SECURITY.md and CONTRIBUTING.md
 config:
   MD013: false   # long lines: tables and commands read better unwrapped
