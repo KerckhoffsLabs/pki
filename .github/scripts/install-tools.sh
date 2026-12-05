@@ -49,8 +49,9 @@ check_mise_pin() {
 
 # download <url> <sha256> <file>
 download() {
-  curl -fsSL --retry 3 -o "$work/$3" "$1"
-  echo "$2  $work/$3" | sha256sum --check --strict
+  local url=$1 sha256=$2 file=$3
+  curl -fsSL --retry 3 -o "$work/$file" "$url"
+  echo "$sha256  $work/$file" | sha256sum --check --strict
 }
 
 for tool in "$@"; do
@@ -82,5 +83,9 @@ for tool in "$@"; do
   case "$tool" in
     helm) echo "helm $("$bin_dir/helm" version --short)" ;;
     kubeconform) echo "kubeconform $("$bin_dir/kubeconform" -v)" ;;
+    *)
+      echo "unknown tool: $tool" >&2
+      exit 2
+      ;;
   esac
 done
