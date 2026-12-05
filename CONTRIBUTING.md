@@ -51,13 +51,33 @@ members, and only those that maintain the existing style and meet both quality a
 appropriateness will be merged into the source.
 
 Before opening a pull request, run the checks CI runs, with the tools pinned in
-[mise.toml](mise.toml) (`mise install`):
+[mise.toml](mise.toml):
 
-- charts: `helm unittest`, `tests/checksum.sh`, `helm lint --strict` and kubeconform, as in
-  [README.md](README.md#chart-tests) and `.github/workflows/ci-chart.yml`; add or update the unit
-  tests in `helm/<chart>/tests/` with every chart change
-- docs: `markdownlint-cli2 "docs/*.md" README.md SECURITY.md CONTRIBUTING.md`
-- images: `docker build --check images/<image>` and a full build
+```bash
+mise install
+# Pinned release. Helm 4 can't verify a plugin installed from Git, hence --verify=false.
+helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.2.1 --verify=false
+
+# Charts (.github/workflows/ci-chart.yml)
+for chart in step-ca step-intune; do
+  helm unittest helm/$chart && helm/$chart/tests/checksum.sh
+  helm lint --strict helm/$chart -f helm/$chart/tests/values/minimal.yaml
+  for values in values-local.yaml values-production.example.yaml; do
+    helm template $chart helm/$chart -f helm/$chart/tests/values/minimal.yaml \
+      -f helm/$chart/$values | kubeconform -strict -summary
+  done
+done
+
+# Docs (.github/workflows/ci-docs.yml)
+markdownlint-cli2 "docs/*.md" README.md SECURITY.md CONTRIBUTING.md
+
+# Images (.github/workflows/ci-images.yml)
+for image in step-ca step-intune intune-mock; do
+  docker build --check images/$image && docker build images/$image
+done
+```
+
+Add or update the unit tests in `helm/<chart>/tests/` with every chart change.
 
 A change to a guide should have been run, at least on the local setup
 ([local-development.md](docs/local-development.md)); say in the pull request what was and wasn't
