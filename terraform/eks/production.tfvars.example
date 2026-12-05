@@ -1,0 +1,12 @@
+# Copy to production.tfvars (git-ignored) and adjust. See docs/production-aws.md.
+cluster_name = "step-ca"
+# The existing VPC's private subnets, in at least two Availability Zones.
+subnet_ids = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+# The Kubernetes API stays private (reachable from inside the VPC): run kubectl from there.
+endpoint_public_access = false
+node_instance_types    = ["t3.medium"]
+# The IAM roles of the people who administer the cluster.
+admin_principal_arns = ["arn:aws:iam::123456789012:role/platform-admin"]
+tags = {
+  Project = "pki"
+}

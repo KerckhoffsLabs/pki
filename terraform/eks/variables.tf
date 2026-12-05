@@ -1,0 +1,68 @@
+variable "cluster_name" {
+  description = "Name of the EKS cluster."
+  type        = string
+}
+
+variable "kubernetes_version" {
+  description = "Kubernetes version of the cluster and its node group."
+  type        = string
+  default     = "1.34"
+}
+
+variable "subnet_ids" {
+  description = "Existing subnets for the cluster and its nodes: the VPC's private subnets, in at least two Availability Zones."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.subnet_ids) >= 2
+    error_message = "EKS needs at least two subnets, in different Availability Zones."
+  }
+}
+
+variable "endpoint_public_access" {
+  description = "Whether the Kubernetes API is reachable from the internet."
+  type        = bool
+  default     = false
+}
+
+variable "endpoint_private_access" {
+  description = "Whether the Kubernetes API is reachable from inside the VPC."
+  type        = bool
+  default     = true
+}
+
+variable "node_instance_types" {
+  description = "Instance types of the managed node group."
+  type        = list(string)
+  default     = ["t3.medium"]
+}
+
+variable "node_min_size" {
+  description = "Minimum number of nodes."
+  type        = number
+  default     = 2
+}
+
+variable "node_max_size" {
+  description = "Maximum number of nodes."
+  type        = number
+  default     = 3
+}
+
+variable "node_desired_size" {
+  description = "Number of nodes to start with."
+  type        = number
+  default     = 2
+}
+
+variable "admin_principal_arns" {
+  description = "IAM users or roles given cluster-admin through access entries. The cluster's creator gets no access of its own."
+  type        = list(string)
+  default     = []
+}
+
+variable "tags" {
+  description = "Tags added to every resource."
+  type        = map(string)
+  default     = {}
+}
