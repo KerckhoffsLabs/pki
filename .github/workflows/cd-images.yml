@@ -1,4 +1,4 @@
-name: CD
+name: Images CD
 
 on:
   push:
