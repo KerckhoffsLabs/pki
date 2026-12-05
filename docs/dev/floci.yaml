@@ -35,6 +35,8 @@ spec:
     spec:
       # A Service named "floci" would inject FLOCI_PORT=tcp://..., which Floci reads as its own setting.
       enableServiceLinks: false
+      # Floci never talks to the Kubernetes API.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 1001
@@ -63,6 +65,9 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 50m, memory: 256Mi, ephemeral-storage: 64Mi }
+            limits: { memory: 1Gi, ephemeral-storage: 512Mi }
           # Same timeouts as Floci's own Helm chart; the 1s default flaps under load.
           readinessProbe:
             httpGet: { path: /_floci/health, port: http }

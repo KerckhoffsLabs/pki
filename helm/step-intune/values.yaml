@@ -79,8 +79,11 @@ resources:
   requests:
     cpu: 10m
     memory: 32Mi
+    # Local disk: the container's logs.
+    ephemeral-storage: 64Mi
   limits:
     memory: 128Mi
+    ephemeral-storage: 256Mi
 
 podAnnotations: {}
 nodeSelector: {}

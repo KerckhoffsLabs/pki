@@ -7,6 +7,6 @@ sum() { helm template t "$chart" -f "$chart/tests/values/minimal.yaml" "$@" -s t
 a="$(sum)"
 b="$(sum --set 'ca.dnsNames={ca.example.test,other.example.test}')"
 c="$(sum)"
-[ "$a" = "$c" ] || { echo "FAIL: checksum is not stable across identical renders"; exit 1; }
-[ "$a" != "$b" ] || { echo "FAIL: checksum did not change when ca.dnsNames changed"; exit 1; }
+[[ "$a" == "$c" ]] || { echo "FAIL: checksum is not stable across identical renders"; exit 1; }
+[[ "$a" != "$b" ]] || { echo "FAIL: checksum did not change when ca.dnsNames changed"; exit 1; }
 echo "PASS: checksum stable and changes with ca.json"
