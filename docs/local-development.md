@@ -1,29 +1,27 @@
-# Local development on minikube
+# Local development with Floci
 
-This guide runs the whole CA on minikube:
+This guide runs the production setup of [production-aws.md](production-aws.md) on your machine, with
+[Floci](https://github.com/floci-io/floci), an AWS emulator, standing in for the AWS account:
 
-- **step-ca**, from the image in `images/step-ca`;
-- **PostgreSQL**, as its database (`docs/dev/postgres.yaml`);
-- **Floci**, an AWS emulator standing in for AWS KMS (`docs/dev/floci.yaml`).
+- **EKS**: a Kubernetes cluster (k3s, one node), reached with `aws eks update-kubeconfig`;
+- **KMS**: the CA's keys, which step-ca reaches through an IAM role and **EKS Pod Identity**;
+- **RDS for PostgreSQL**: a real PostgreSQL, reached over `verify-full` TLS;
+- **ECR**: the registry the cluster pulls the images you build from;
+- **IAM**, which Floci enforces here, so a permission mistake fails locally as it would on AWS.
 
-step-ca signs through the same AWS KMS code path as in production. Only an environment variable
-(`AWS_ENDPOINT_URL`) points it at Floci instead of AWS. The CA's private keys live inside Floci and
-never touch the disk of your machine.
+You create these AWS resources yourself in the first steps, as an infrastructure team would for
+production, and then follow the production guide itself. Only the differences are listed here.
 
-Everything here is for testing only: dummy AWS credentials, a fixed database password, and no TLS
-between step-ca and Postgres.
+Everything here is for testing only: Floci, its CA and its keys live on your machine, and the
+passwords are written to a working directory.
 
 ## Prerequisites
 
-- minikube running (`minikube status`), with its default storage class (`kubectl get storageclass`
-  shows `standard (default)`). If it's missing:
-
-  ```bash
-  minikube addons enable default-storageclass
-  minikube addons enable storage-provisioner
-  ```
-
-- `kubectl`. If it isn't installed, use minikube's copy: `alias kubectl="minikube kubectl --"`.
+- **Docker**, with the Compose plugin (`docker compose version`). Floci starts the cluster and the
+  database as containers of its own, through the Docker socket, and the cluster runs privileged.
+  Rootless Docker and Podman don't work. Tested on Linux with Docker Engine.
+- About 1 GiB of free memory for Floci, the cluster and the database.
+- `kubectl`.
 - The tools pinned in the repository's `mise.toml` (helm, step, step-kms-plugin, aws CLI), installed
   from the repository root:
 
@@ -33,90 +31,156 @@ between step-ca and Postgres.
 
 - `jq` and `openssl`.
 
-Run the commands from the repository root unless a step says otherwise.
+## 1. Start Floci
 
-## 1. Build the step-ca image into minikube
-
-```bash
-minikube image build -t step-ca:dev images/step-ca
-```
-
-This compiles step-ca from source and takes a few minutes. The chart's local values use
-`step-ca:dev` with `pullPolicy: Never`, so no registry is involved.
-
-## 2. Start PostgreSQL and Floci
+From the repository root:
 
 ```bash
-kubectl apply -f docs/dev/postgres.yaml -f docs/dev/floci.yaml
-kubectl rollout status statefulset/postgres statefulset/floci
-kubectl get pvc        # postgres-pvc and floci-data should be Bound
+docker compose -f docs/dev/compose.yaml up -d
+until curl -fs http://localhost:4566/_floci/health >/dev/null; do sleep 2; done
 ```
 
-What this creates:
+`docs/dev/compose.yaml` runs Floci on `localhost:4566` (HTTP and HTTPS, with its own CA), keeps its
+state in the `floci_floci-data` volume, and enforces IAM. It comes back with Docker after a reboot
+and brings the cluster and the database back with it.
 
-| Resource | Purpose |
-| --- | --- |
-| Secret `postgres-secret` | Database user `stepca`, password `changeme-local`, database `stepca` |
-| StatefulSet + PVC + Service `postgres` | PostgreSQL 18, data on a 5Gi volume |
-| Secret `aws-dummy` | Fake AWS credentials (`test`/`test`); Floci accepts anything |
-| StatefulSet + PVC + Service `floci` | Floci 2.4.0 on port 4566, state on a 1Gi volume (`FLOCI_STORAGE_MODE=persistent`) |
+## 2. Point your shell at Floci
 
-Both keep their data across pod restarts and `minikube stop`/`start`. **`minikube delete` erases
-it**, including the CA keys in Floci.
-
-The Postgres image only reads `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` when its volume
-is empty. If you had an earlier Postgres with other settings, delete it and its PVC first:
-
-```bash
-kubectl delete statefulset postgres && kubectl delete pvc postgres-pvc
-```
-
-## 3. Create the PKI in Floci
-
-Open a second terminal for this step and keep it open until step 4. Point the tools at Floci:
-
-```bash
-kubectl port-forward svc/floci 4566:4566 &
-export AWS_REGION=us-east-1
-export AWS_ENDPOINT_URL=http://localhost:4566
-export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
-```
-
-Work in a directory outside the repository:
+Work in a directory outside the repository. It ends up holding Floci's CA, an access key, the
+cluster's kubeconfig and the PKI files:
 
 ```bash
 mkdir -p ~/step-ca-local && cd ~/step-ca-local
+curl -fsS http://localhost:4566/_floci/ca.pem -o floci-ca.pem
 ```
 
-Now follow [pki-setup.md](pki-setup.md) from step 1 to step 5, with **path A** (new root). You end
-up with `root_ca.crt`, `intermediate_ca.crt`, `admin-provisioner.json`, and `$INT_KEY_URI` set in
-your shell. For quick local tests, the defaults in pki-setup.md are fine.
-
-## 4. Install step-ca
-
-Go back to the repository root, in the same shell (it needs `$INT_KEY_URI`):
+Floci's API is served over HTTPS with that CA. Create an administrator with an access key: Floci
+accepts its default `test` keys for most calls, but refuses them for signing in to the cluster.
 
 ```bash
-cd -          # back to the repository root
-PKI=~/step-ca-local
+export AWS_REGION=us-east-1 AWS_ENDPOINT_URL=https://localhost:4566 AWS_CA_BUNDLE=$PWD/floci-ca.pem
+export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_PAGER=
+export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
+aws iam create-user --user-name admin
+aws iam attach-user-policy --user-name admin --policy-arn arn:aws:iam::aws:policy/AdministratorAccess
+read -r KEY_ID KEY_SECRET < <(aws iam create-access-key --user-name admin \
+  --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text)
+```
+
+Write it all to a file to source in every shell that works with the local setup. It also sets the
+variables of the production guide:
+
+```bash
+cat > floci.env <<EOF
+export AWS_REGION=us-east-1
+export AWS_ENDPOINT_URL=https://localhost:4566
+export AWS_CA_BUNDLE=$HOME/step-ca-local/floci-ca.pem
+# Floci's administrator. Ignore the AWS CLI's own files, so no profile or SSO session gets in the way.
+export AWS_ACCESS_KEY_ID=$KEY_ID AWS_SECRET_ACCESS_KEY=$KEY_SECRET
+unset AWS_PROFILE AWS_SESSION_TOKEN
+export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_PAGER=
+# The local cluster's kubeconfig, apart from ~/.kube/config.
+export KUBECONFIG=$HOME/step-ca-local/kubeconfig
+# The production guide's variables.
+export ACCOUNT_ID=000000000000 CLUSTER=step-ca-local NAMESPACE=kerckhoffslabs PKI=$HOME/step-ca-local
+EOF
+chmod 600 floci.env
+. ./floci.env
+aws sts get-caller-identity --query Arn --output text
+```
+
+The last command prints `arn:aws:iam::000000000000:user/admin`.
+
+## 3. Create the EKS cluster
+
+```bash
+aws iam create-role --role-name eks-cluster --assume-role-policy-document \
+  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"eks.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+SUBNETS=$(aws ec2 describe-subnets --filters Name=default-for-az,Values=true \
+  --query 'Subnets[].SubnetId' --output text | tr '\t' ,)
+aws eks create-cluster --name $CLUSTER --kubernetes-version 1.34 \
+  --role-arn arn:aws:iam::$ACCOUNT_ID:role/eks-cluster --resources-vpc-config subnetIds=$SUBNETS
+aws eks wait cluster-active --name $CLUSTER
+aws eks update-kubeconfig --name $CLUSTER
+aws eks create-addon --cluster-name $CLUSTER --addon-name eks-pod-identity-agent
+kubectl get nodes
+```
+
+The cluster takes under a minute. `kubectl` signs in with `aws eks get-token`, so it needs
+`floci.env` sourced, like everything else in this guide.
+
+Create the namespace and make it the default, so the commands below need no `-n`:
+
+```bash
+kubectl create namespace $NAMESPACE
+kubectl config set-context --current --namespace $NAMESPACE
+```
+
+## 4. Create the RDS instance
+
+```bash
+openssl rand -hex 16 > rds-master-password && chmod 600 rds-master-password
+aws rds create-db-instance --db-instance-identifier step-ca --engine postgres --engine-version 16 \
+  --db-instance-class db.t4g.micro --allocated-storage 20 \
+  --master-username postgres --master-user-password "$(cat rds-master-password)"
+aws rds wait db-instance-available --db-instance-identifier step-ca
+RDS_HOST=$(aws rds describe-db-instances --db-instance-identifier step-ca \
+  --query 'DBInstances[0].Endpoint.Address' --output text)
+echo "export RDS_HOST=$RDS_HOST" >> floci.env
+echo "$RDS_HOST"
+```
+
+The instance is a PostgreSQL container behind an RDS endpoint name
+(`step-ca.<id>.us-east-1.rds.amazonaws.com`, port 5432), which the cluster's pods resolve. Its TLS
+certificate is issued by Floci's CA.
+
+## 5. Build the step-ca image and push it to ECR
+
+From the repository root, with `floci.env` sourced:
+
+```bash
+REGISTRY=$ACCOUNT_ID.dkr.ecr.$AWS_REGION.localhost:4566
+aws ecr create-repository --repository-name step-ca
+aws ecr get-login-password | docker login -u AWS --password-stdin $REGISTRY
+docker build -t $REGISTRY/step-ca:dev images/step-ca
+docker push $REGISTRY/step-ca:dev
+```
+
+The build compiles step-ca from source and takes a few minutes the first time. The cluster pulls the
+image under its AWS name, `000000000000.dkr.ecr.us-east-1.amazonaws.com/step-ca:dev`, which Floci
+serves from its registry; `helm/step-ca/values-local.yaml` uses that name.
+
+## 6. Follow the production guide
+
+Do steps 1 to 4 of [production-aws.md](production-aws.md) as written, in `~/step-ca-local` with
+`floci.env` sourced. Skip its prerequisites block: `floci.env` already sets the variables, and the
+namespace exists. The differences:
+
+- **Step 1** ([pki-setup.md](pki-setup.md)): work in `~/step-ca-local`, not `~/step-ca-pki`. Use
+  **path A** (new root). For the Intune walkthrough below, choose `RSA_2048` for both keys.
+- **Step 4**: `RDS_HOST` is already set (step 4 above). `psql` asks for the master password, in
+  `rds-master-password`. For the CA bundle, give step-ca Floci's CA instead of AWS's RDS bundle:
+
+  ```bash
+  kubectl create configmap rds-ca-bundle --from-file=ca.pem=floci-ca.pem
+  ```
+
+Skip step 5: the image is in Floci's ECR. Then, instead of steps 6 and 7, install step-ca from the
+repository root with the local values, which are the production values with local names:
+
+```bash
 helm install step-ca helm/step-ca -f helm/step-ca/values-local.yaml \
+  --set db.host="$RDS_HOST" \
   --set-file certificates.root=$PKI/root_ca.crt \
   --set-file certificates.intermediate=$PKI/intermediate_ca.crt \
   --set kms.intermediateKey="$INT_KEY_URI" \
   --set-json bootstrapAdmin.provisioner="$(cat $PKI/admin-provisioner.json)"
 kubectl rollout status deployment/step-ca
-```
-
-Keep the release name `step-ca` and the `default` namespace: `values-local.yaml` and
-`docs/dev/floci.yaml` use the resulting names (`step-ca.default.svc`, `floci.default.svc`). For
-another name or namespace, change `ca.dnsNames`, `kms.endpointUrl` and `db.host` to match.
-
-On its first start step-ca creates its tables in Postgres and moves the `admin` provisioner into
-the database. The log shows it:
-
-```bash
 kubectl logs deployment/step-ca | grep -E "Migrated|super admin|Serving"
 ```
+
+Keep the release name `step-ca` and the namespace `kerckhoffslabs`: the local values and the Intune
+mock use the resulting names (`step-ca.kerckhoffslabs.svc`).
 
 Expected:
 
@@ -126,7 +190,13 @@ Created super admin "step" for JWK provisioner "admin"
 Serving HTTPS on :9000 ...
 ```
 
-## 5. Get a test certificate
+step-ca got its AWS credentials from EKS Pod Identity, as in production (the count is not 0):
+
+```bash
+kubectl get pod -l app.kubernetes.io/name=step-ca -o yaml | grep -c eks-pod-identity-token
+```
+
+## 7. Get a test certificate
 
 Reach the CA from your machine:
 
@@ -139,7 +209,7 @@ Use a separate `step` configuration for this CA, so your personal `~/.step` stay
 ```bash
 export STEPPATH=~/step-ca-local/.step
 step ca bootstrap --ca-url https://localhost:9443 \
-  --fingerprint "$(step certificate fingerprint ~/step-ca-local/root_ca.crt)"
+  --fingerprint "$(step certificate fingerprint $PKI/root_ca.crt)"
 step ca health
 ```
 
@@ -147,13 +217,16 @@ step ca health
 the provisioner password you chose in pki-setup.md:
 
 ```bash
+cd ~/step-ca-local
 step ca certificate test.local test.crt test.key --provisioner admin
-step certificate verify test.crt --roots ~/step-ca-local/root_ca.crt && echo OK
+step certificate verify test.crt --roots root_ca.crt && echo OK
 step certificate inspect test.crt --short
 ```
 
-That certificate was signed by the intermediate key inside Floci, through the same KMS API calls
-step-ca makes against AWS in production.
+That certificate was signed by the intermediate key in Floci's KMS, with the step-ca role's
+credentials, through the same calls step-ca makes against AWS in production. Floci records no
+CloudTrail events, so the production guide's CloudTrail check doesn't apply; Floci's own log shows
+the calls (`docker logs floci 2>&1 | grep "kms action"`).
 
 Next: [administration.md](administration.md) shows how to add admins and provisioners.
 
@@ -166,29 +239,31 @@ device. It's the production setup from [intune.md](intune.md), except for the mo
 certificates issued by hand and the Secrets created with `kubectl`.
 
 **The CA keys must be RSA** (Windows and Intune require it). If you created the PKI with the
-ECDSA defaults, start over with RSA: in step 3, set `KEY_SPEC_ROOT=RSA_2048` and
-`KEY_SPEC_INT=RSA_2048`. To throw away the current local CA first, including its files and your
-`step` configuration for it:
+ECDSA defaults, start over with RSA: follow [Cleanup](#cleanup) to remove everything, then redo
+this guide from step 1 with `KEY_SPEC_ROOT=RSA_2048` and `KEY_SPEC_INT=RSA_2048` in pki-setup.md.
 
-```bash
-helm uninstall step-ca
-kubectl delete -f docs/dev/postgres.yaml -f docs/dev/floci.yaml
-rm -rf ~/step-ca-local
-```
-
-then redo steps 2 to 5.
+Every command below runs with `floci.env` sourced.
 
 ### 1. Build the bridge and mock images
 
+From the repository root:
+
 ```bash
-minikube image build -t step-intune:dev images/step-intune
-minikube image build -t intune-mock:dev images/intune-mock
+REGISTRY=$ACCOUNT_ID.dkr.ecr.$AWS_REGION.localhost:4566
+for image in step-intune intune-mock; do
+  aws ecr create-repository --repository-name $image
+  docker build -t $REGISTRY/$image:dev images/$image
+  docker push $REGISTRY/$image:dev
+done
 ```
+
+If `docker push` is refused, log in again (`aws ecr get-login-password | docker login ...`, as in
+step 5).
 
 ### 2. Issue the RA, bridge and mock certificates
 
-In the PKI shell from step 3 (Floci port-forward and `AWS_*` variables set, `$INT_KEY_URI` known),
-in `~/step-ca-local`. All three are signed by the intermediate key in Floci.
+In `~/step-ca-local`, with `$INT_KEY_URI` known from pki-setup.md. All three are signed by the
+intermediate key in Floci, with your administrator's credentials.
 
 The RA certificate, for SCEP. It must be an RSA leaf issued by the intermediate:
 
@@ -210,8 +285,8 @@ TLS certificates for the bridge and the mock, for their Service names:
 
 ```bash
 for name in step-intune intune-mock; do
-  step certificate create "$name.default.svc" $name.crt $name.key --profile leaf \
-    --san "$name.default.svc" --bundle \
+  step certificate create "$name.$NAMESPACE.svc" $name.crt $name.key --profile leaf \
+    --san "$name.$NAMESPACE.svc" --bundle \
     --ca intermediate_ca.crt --ca-kms "$KMS" --ca-key "$INT_KEY_URI" \
     --not-after 2160h --no-password --insecure
 done
@@ -246,8 +321,9 @@ kubectl rollout status deployment/intune-mock
 
 ### 5. Add the SCEP provisioner and the webhooks
 
-With `kubectl port-forward svc/step-ca 9443:443` running and `STEPPATH` set as in step 5 of the
-main walkthrough, from `~/step-ca-local`. Each command asks for the `admin` provisioner's password:
+With `kubectl port-forward svc/step-ca 9443:443` running (restart it: the step-ca pod changed) and
+`STEPPATH` set as in step 7 of the main walkthrough, from `~/step-ca-local`. Each command asks for
+the `admin` provisioner's password:
 
 ```bash
 step ca provisioner add intune --type SCEP \
@@ -256,9 +332,9 @@ step ca provisioner add intune --type SCEP \
   --scep-decrypter-certificate-file ra.crt \
   --scep-decrypter-key-uri "softkms:path=/etc/step-ca/scep/ra.key"
 step ca provisioner webhook add intune intune-challenge --kind SCEPCHALLENGE --cert-type X509 \
-  --url https://step-intune.default.svc/validate | tee webhook-validate.txt
+  --url https://step-intune.$NAMESPACE.svc/validate | tee webhook-validate.txt
 step ca provisioner webhook add intune intune-notify --kind NOTIFYING --cert-type X509 \
-  --url https://step-intune.default.svc/notify | tee webhook-notify.txt
+  --url https://step-intune.$NAMESPACE.svc/notify | tee webhook-notify.txt
 ```
 
 The provisioner stores only the path of the RA key, which step-ca reads from the mounted Secret.
@@ -286,8 +362,8 @@ kubectl rollout status deployment/step-intune
 
 `values-local.yaml` points the bridge at the mock, makes it trust the local root, and turns on
 mutual TLS: the bridge answers `/validate` and `/notify` only to step-ca's own certificate
-(`step-ca.default.svc`), and its `starting` log line shows `mtls=true`. Its log also warns that the
-Microsoft endpoints aren't Microsoft's: expected here.
+(`step-ca.kerckhoffslabs.svc`), and its `starting` log line shows `mtls=true`. Its log also warns
+that the Microsoft endpoints aren't Microsoft's: expected here.
 
 ### 7. Restart step-ca
 
@@ -337,8 +413,8 @@ See what "Intune" received: the validation of both challenges, and the success n
 the thumbprint of `device.crt`:
 
 ```bash
-curl -s --cacert ../root_ca.crt --resolve intune-mock.default.svc:8443:127.0.0.1 \
-  https://intune-mock.default.svc:8443/_mock/requests | jq -c '.[] | {kind, challenge, thumbprint}'
+curl -s --cacert ../root_ca.crt --resolve intune-mock.$NAMESPACE.svc:8443:127.0.0.1 \
+  https://intune-mock.$NAMESPACE.svc:8443/_mock/requests | jq -c '.[] | {kind, challenge, thumbprint}'
 ```
 
 To clean up this part: `helm uninstall step-intune`, `kubectl delete -f docs/dev/intune-mock.yaml`,
@@ -346,8 +422,11 @@ and delete the three Secrets.
 
 ## Connect to the database
 
+From a pod, as step-ca's database user; `psql` asks for the password in the `step-ca-db` Secret:
+
 ```bash
-kubectl exec -it postgres-0 -- psql -U stepca -d stepca
+kubectl run psql --rm -it --image=postgres:18 --restart=Never -- \
+  psql "host=$RDS_HOST user=stepca dbname=stepca sslmode=require"
 ```
 
 step-ca stores everything (provisioners, admins, issued certificates, ACME state) in its own tables
@@ -362,24 +441,66 @@ itself when `ca.json` or the certificates change:
 helm upgrade step-ca helm/step-ca --reset-then-reuse-values -f helm/step-ca/values-local.yaml
 ```
 
+After rebuilding the image, push it again (step 5) and restart step-ca
+(`kubectl rollout restart deployment/step-ca`): the values pull the `dev` tag on every start.
+
 Provisioners and admins are **not** in the values: they live in the database and are managed with
 `step ca provisioner` and `step ca admin` (see [administration.md](administration.md)).
+
+## Stopping and starting
+
+Stop Floci, then the containers it started (Floci 2.6.0 stops the database when it stops, but not
+the cluster or the registry):
+
+```bash
+docker compose -f docs/dev/compose.yaml stop
+docker ps -q --filter name=floci-aws- | xargs -r docker stop
+```
+
+Starting Floci is enough to bring them all back, with their data:
+
+```bash
+docker compose -f docs/dev/compose.yaml start
+```
+
+The pods restart with the cluster. Everything is kept in Docker volumes: the AWS resources and CA
+keys in `floci_floci-data`, the cluster, the database and the registry in `floci-aws-*` volumes.
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 | --- | --- |
-| Pod `ErrImageNeverPull` | The image isn't in minikube. Re-run step 1. |
-| Log: `error loading AWS config` or KMS `connection refused` | Floci isn't ready: `kubectl get pod floci-0`. |
-| Log: `password authentication failed` | Postgres was created with another password. Recreate it (step 2). |
+| `kubectl`: `getting credentials: exec: ...` or `You must be logged in to the server` | `floci.env` isn't sourced in this shell. |
+| Pod `ImagePullBackOff` | The image isn't in Floci's ECR: push it (step 5). |
+| `aws eks create-cluster`: `Could not connect to the endpoint URL` | Seen once, on the first cluster of a new Floci, while it started its registry. Floci created the cluster anyway: run the `wait` and carry on. |
+| No `eks-pod-identity-token` in the pod (step 6), and step-ca can't reach KMS | The Pod Identity association doesn't match the namespace and ServiceAccount (production guide, step 2), or the `eks-pod-identity-agent` add-on is missing (step 3). Fix it, then restart step-ca: credentials are injected when the pod is created. |
+| Log: `AccessDeniedException` | The IAM or key policy refuses the call, as AWS would (production guide, steps 2 and 3). |
+| step-ca can't connect to the database: certificate verification fails | The `rds-ca-bundle` ConfigMap doesn't hold Floci's CA (step 6). |
+| Log: `password authentication failed` | The `step-ca-db` Secret doesn't hold the password of the database's `stepca` role. |
 | Log: `error creating first provisioner` / password prompt | `bootstrapAdmin.provisioner` is missing or isn't valid JSON. |
-| Pod in `CrashLoopBackOff`, log: `error connecting to PostgreSQL database` | Postgres is down. step-ca keeps restarting and recovers on its own once Postgres is back, though Kubernetes waits longer between retries the longer the outage lasts. |
+| Pod in `CrashLoopBackOff`, log: `error connecting to PostgreSQL database` | The database is down (`aws rds describe-db-instances`). step-ca keeps restarting and recovers on its own once it's back, though Kubernetes waits longer between retries the longer the outage lasts. |
 
 ## Cleanup
 
 ```bash
 helm uninstall step-ca
-
-# Also remove Postgres, Floci and all their data, including the CA keys:
-kubectl delete -f docs/dev/postgres.yaml -f docs/dev/floci.yaml
 ```
+
+To remove everything, including the CA keys: delete the cluster and the database, stop Floci and
+delete its volumes, then the working directory:
+
+```bash
+aws eks delete-cluster --name $CLUSTER
+aws rds delete-db-instance --db-instance-identifier step-ca --skip-final-snapshot
+aws eks wait cluster-deleted --name $CLUSTER
+aws rds wait db-instance-deleted --db-instance-identifier step-ca
+docker ps -aq --filter name=floci-aws- | xargs -r docker rm -f
+docker compose -f docs/dev/compose.yaml down -v
+docker volume ls -q --filter name=floci-aws- | xargs -r docker volume rm
+docker network ls -q --filter name=floci-aws- | xargs -r docker network rm
+docker logout $ACCOUNT_ID.dkr.ecr.$AWS_REGION.localhost:4566
+rm -rf ~/step-ca-local
+```
+
+Floci keeps the containers, volumes and networks it created (its registry, and the volumes of
+deleted clusters and databases), hence the `floci-aws-` filters.

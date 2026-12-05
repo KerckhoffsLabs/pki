@@ -2,14 +2,16 @@
 
 This guide lets Intune-managed workstations get certificates from step-ca over SCEP, wherever they
 are. It builds on a running production CA ([production-aws.md](production-aws.md)). To try the
-whole flow on minikube without Microsoft first, see
+whole flow locally without Microsoft first, see
 [local-development.md](local-development.md#scep-with-the-intune-mock).
 
 > This guide hasn't been run against AWS and a real Intune tenant yet. The enrollment flow itself
 > (RA key mounted from a Secret, the SCEP-only Service, the provisioner and webhooks, the bridge
 > chart with mTLS, the bridge's certificate from cert-manager and step-issuer, renewed and reloaded
-> without a restart) has been run end to end on minikube with the Intune mock. Not run yet: Secrets
-> Manager and External Secrets, ACM and the NLB, the Entra app and the Intune profiles. Expect to adjust details on the first run.
+> without a restart) has been run end to end on minikube with the Intune mock, and the local
+> walkthrough (everything but cert-manager and step-issuer) again on Floci's emulated EKS. Not run
+> yet: Secrets Manager and External Secrets, ACM and the NLB, the Entra app and the Intune profiles.
+> Expect to adjust details on the first run.
 
 ## How it works
 

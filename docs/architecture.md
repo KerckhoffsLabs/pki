@@ -1,8 +1,8 @@
 # Architecture
 
 This repository runs [step-ca](https://smallstep.com/docs/step-ca/) as a private certificate
-authority on Kubernetes. The same Helm chart is used locally on minikube and in production on AWS;
-only the values differ.
+authority on Kubernetes. The same Helm chart is used in production on AWS and locally, on an AWS
+account emulated by Floci; only the values differ.
 
 ## The pieces
 
@@ -15,7 +15,7 @@ only the values differ.
                       └─────────────────────────────────────────────────┼──────────┘
                                         KMS Sign / GetPublicKey │       │ SQL
                                 ┌───────────────────────────────┴─┐ ┌───┴──────────────────────┐
-                 local:         │ Floci (AWS emulator) on minikube│ │ Postgres StatefulSet     │
+                 local:         │ Floci's KMS, via the pod's role │ │ Floci's RDS (TLS)        │
                  production:    │ AWS KMS, via the pod's IAM role │ │ RDS for PostgreSQL (TLS) │
                                 └─────────────────────────────────┘ └──────────────────────────┘
 ```
@@ -81,7 +81,7 @@ everything else works.
 
 ## Scope
 
-Covered here: the step-ca chart, the one-time PKI setup, local development on minikube, production
+Covered here: the step-ca chart, the one-time PKI setup, local development on Floci, production
 on AWS (EKS, KMS, RDS) in one account, and SCEP enrollment for Microsoft Intune (the step-intune
 chart, [intune.md](intune.md)).
 
@@ -96,35 +96,46 @@ Not covered (yet):
 
 ## Local versus production
 
-| | Local (minikube) | Production (AWS) |
+| | Local (Floci) | Production (AWS) |
 | --- | --- | --- |
-| KMS | Floci, reached through `AWS_ENDPOINT_URL` | AWS KMS |
-| AWS credentials | Dummy keys in a Secret | EKS Pod Identity role |
-| Database | Postgres StatefulSet, no TLS | RDS for PostgreSQL, `verify-full` TLS |
+| Kubernetes | Floci's EKS: one k3s node | EKS |
+| KMS | Floci's KMS | AWS KMS |
+| AWS credentials | EKS Pod Identity role | EKS Pod Identity role |
+| IAM and key policies | Enforced by Floci | Enforced by AWS |
+| Database | Floci's RDS (PostgreSQL), `verify-full` TLS with Floci's CA | RDS for PostgreSQL, `verify-full` TLS with AWS's RDS CAs |
 | Exposure | `kubectl port-forward` | Internal NLB (internet-facing optional) |
-| Image | Built into minikube (`step-ca:dev`) | `ghcr.io/<owner>/<repo>/step-ca:<version>` |
+| Image | Built locally, pushed to Floci's ECR (`step-ca:dev`) | `ghcr.io/<owner>/<repo>/step-ca:<version>` |
 | Intune (optional) | Intune mock (`docs/dev/intune-mock.yaml`) | Entra ID and Intune |
 | SCEP RA key | Secret created with `kubectl` | Secrets Manager, synced by External Secrets |
 | Bridge certificate | Issued by hand from the local CA | cert-manager with step-issuer, from step-ca |
 
 ### Why Floci
 
+The local setup emulates the AWS account rather than replacing it, so the local guide runs the
+production guide's steps: the same IAM role, key policies, Pod Identity association, database setup
+and Helm values, with local names.
+
 step-ca's AWS KMS support has no setting for a custom endpoint, but the AWS SDK it uses reads the
-standard `AWS_ENDPOINT_URL` variable. Pointing step-ca at a local emulator therefore changes nothing
-in `ca.json`.
+standard `AWS_ENDPOINT_URL` variable. Floci's Pod Identity sets it in the pod along with the
+credentials, so step-ca reaches Floci with nothing local in `ca.json` or in the values.
 
 The emulator must support how step-ca signs: it sends KMS an already-hashed message
 (`MessageType=DIGEST`).
 
 - **moto** doesn't implement that.
 - **LocalStack** requires an account and auth token for every image since March 2026.
-- **Floci** (MIT-licensed) supports it for ECDSA and RSA keys, and can persist its state to a
-  volume.
+- **Floci** (MIT-licensed) supports it for ECDSA and RSA keys. It also runs a real Kubernetes
+  cluster behind its EKS API, with Pod Identity, a real PostgreSQL behind its RDS API, with TLS, and
+  a registry behind its ECR API, and it can enforce IAM policies.
 
 ### Known differences
 
-- **Floci doesn't enforce IAM policies or KMS grants.** A permission mistake that would fail on AWS
-  works locally. The production guide's verification step checks the real permissions through
-  CloudTrail.
-- Locally, the database connection isn't encrypted and the credentials are fixed test values.
-- `minikube delete` destroys the local CA keys. That's fine: local PKIs are disposable.
+- **Floci is an emulator.** It enforces IAM and key policies, but not necessarily exactly as AWS
+  does, and records no CloudTrail events. The production guide's verification step checks the real
+  permissions through CloudTrail.
+- The cluster is a single k3s node, with no AWS Load Balancer Controller: the CA is reached through
+  `kubectl port-forward`, and the load balancer annotations do nothing.
+- The database's certificate is issued by Floci's CA, not by AWS's RDS CAs.
+- Floci controls Docker through its socket and runs the cluster privileged: run it on a development
+  machine only. It pulls the images it runs (k3s, PostgreSQL, the registry) by tag, not by digest.
+- Removing Floci's volumes destroys the local CA keys. That's fine: local PKIs are disposable.

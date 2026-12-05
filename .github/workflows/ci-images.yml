@@ -1,4 +1,4 @@
-name: CI
+name: Images CI
 
 # Pushes to main run only when an image, this workflow or its lockfile changes. Pull requests always
 # run, so that its jobs can be required status checks.
