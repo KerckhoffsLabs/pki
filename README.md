@@ -23,24 +23,6 @@ devices ──SCEP──▶ step-ca      │   └──▶ PostgreSQL (provisio
 > tested end to end. The production guides haven't been run against AWS and a real Intune tenant
 > yet: expect to adjust details on the first run.
 
-## Contents
-
-| Path | Contents |
-| --- | --- |
-| `images/step-ca` | Hardened step-ca image (static, non-root, with `step-kms-plugin`) |
-| `images/step-intune` | scep-intune, the bridge that validates SCEP enrollments with Microsoft Intune |
-| `images/intune-mock` | Intune mock, for local development and tests only (built in CI, never published) |
-| `helm/step-ca` | Helm chart for step-ca |
-| `helm/step-intune` | Helm chart for the scep-intune bridge |
-| `docs/` | Deployment and configuration guides, below |
-| `.github/workflows` | CI for images, charts and docs; release of images and charts to GHCR |
-| `mise.toml` | CLI tools used by the docs and chart tests |
-
-Each release publishes the images as `ghcr.io/kerckhoffslabs/pki/<image>:<version>` and the charts
-as `oci://ghcr.io/kerckhoffslabs/pki/charts/<chart>`, already pointing at their image. The charts
-in this repository have a placeholder image (`ghcr.io/OWNER/REPO/...`): set `image.repository` and
-`image.tag` when installing from a checkout.
-
 ## Documentation
 
 Read in this order:
@@ -59,8 +41,29 @@ Read in this order:
    [local-development.md](docs/local-development.md#scep-with-the-intune-mock) runs the same flow
    locally against an Intune mock.
 
-The local infrastructure used by the local guide is in `docs/dev/` (`postgres.yaml`, `floci.yaml`,
-`intune-mock.yaml`). Each chart has a `values-local.yaml` and a `values-production.example.yaml`.
+## Releases
+
+Each release publishes the images as `ghcr.io/kerckhoffslabs/pki/<image>:<version>` and the charts
+as `oci://ghcr.io/kerckhoffslabs/pki/charts/<chart>`, already pointing at their image. The charts
+in this repository have a placeholder image (`ghcr.io/OWNER/REPO/...`): set `image.repository` and
+`image.tag` when installing from a checkout.
+
+## Repository layout
+
+```text
+images/
+  step-ca/        hardened step-ca image: static, non-root, with step-kms-plugin
+  step-intune/    the scep-intune bridge
+  intune-mock/    Intune mock, for local development and CI only (never published)
+helm/
+  step-ca/        Helm chart for step-ca
+  step-intune/    Helm chart for the bridge
+                  each with values-local.yaml and values-production.example.yaml
+docs/             the guides above
+  dev/            local PostgreSQL, Floci (AWS KMS emulator) and Intune mock manifests
+.github/          CI for images, charts and docs; release of images and charts to GHCR
+mise.toml         CLI tools used by the docs and chart tests
+```
 
 ## Chart tests
 
