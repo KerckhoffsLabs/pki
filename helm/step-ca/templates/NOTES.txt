@@ -1,8 +1,13 @@
 step-ca is starting as {{ include "step-ca.fullname" . }} in namespace {{ .Release.Namespace }}.
-
-Reach it from your machine:
-  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "step-ca.fullname" . }} 9443:{{ .Values.service.port }}
-  step ca bootstrap --ca-url https://localhost:9443 --fingerprint "$(step certificate fingerprint root_ca.crt)"
+{{ if eq .Values.service.type "LoadBalancer" }}
+Reach it through its load balancer, once it's up (EXTERNAL-IP):
+  kubectl -n {{ .Release.Namespace }} get service {{ include "step-ca.fullname" . }}
+Point one of ca.dnsNames at it, then:
+  step ca bootstrap --ca-url https://<that name> --fingerprint "$(step certificate fingerprint root_ca.crt)"
+{{- else }}
+Reach it inside the cluster:
+  step ca bootstrap --ca-url https://{{ include "step-ca.fullname" . }}.{{ .Release.Namespace }}.svc{{ if ne (int .Values.service.port) 443 }}:{{ .Values.service.port }}{{ end }} --fingerprint "$(step certificate fingerprint root_ca.crt)"
+{{- end }}
 
 First start: the "{{ .Values.bootstrapAdmin.provisioner.name }}" provisioner is moved into the database and becomes
 the super admin "step". See docs/administration.md.

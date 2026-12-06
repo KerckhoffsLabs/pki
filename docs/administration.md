@@ -19,8 +19,8 @@ step ca bootstrap --ca-url https://ca.internal.example.com \
   --fingerprint "$(step certificate fingerprint root_ca.crt)"
 ```
 
-Locally, the URL is `https://localhost:9443` with `kubectl port-forward svc/step-ca 9443:443`
-running (see [local-development.md](local-development.md#5-get-a-test-certificate)).
+Locally, the URL is `https://ca.kerckhoffslabs.local`, the CA's load balancer, named in
+`/etc/hosts` (see [local-development.md](local-development.md#7-get-a-test-certificate)).
 
 ## How admin login works
 

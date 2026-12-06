@@ -106,8 +106,9 @@ Not covered (yet):
 | AWS credentials | EKS Pod Identity role | EKS Pod Identity role |
 | IAM and key policies | Enforced by Floci | Enforced by AWS |
 | Database | Floci's RDS (PostgreSQL), `verify-full` TLS with Floci's CA | RDS for PostgreSQL, `verify-full` TLS with AWS's RDS CAs |
-| Exposure | `kubectl port-forward` | Internal NLB (internet-facing optional) |
-| SCEP and CRL exposure (optional) | `kubectl port-forward`, or an ALB from the AWS Load Balancer Controller | ALB from the AWS Load Balancer Controller, on the PKI hostname |
+| Exposure | Internal NLB from the AWS Load Balancer Controller, named in `/etc/hosts` | Internal NLB from the AWS Load Balancer Controller (internet-facing optional) |
+| SCEP and CRL exposure (optional) | ALB from the AWS Load Balancer Controller, on `pki.kerckhoffslabs.local` in `/etc/hosts` | ALB from the AWS Load Balancer Controller, on the PKI hostname |
+| Load balancer targets | The node (`instance`, NodePorts) | The pods (`ip`) |
 | Image | Built locally, pushed to Floci's ECR (`step-ca:dev`) | `ghcr.io/<owner>/<repo>/step-ca:<version>` |
 | Intune (optional) | Intune mock (`docs/dev/intune-mock.yaml`) | Entra ID and Intune |
 | SCEP RA key | Secret created with `kubectl` | Secrets Manager, synced by External Secrets |
@@ -137,8 +138,10 @@ The emulator must support how step-ca signs: it sends KMS an already-hashed mess
 - **Floci is an emulator.** It enforces IAM and key policies, but not necessarily exactly as AWS
   does, and records no CloudTrail events. The production guide's verification step checks the real
   permissions through CloudTrail.
-- The cluster is a single k3s node, with no AWS Load Balancer Controller: the CA is reached through
-  `kubectl port-forward`, and the load balancer annotations do nothing.
+- The cluster is a single k3s node. Floci's load balancers reach the node, not the pods, so they
+  target NodePorts, and your machine finds them through `/etc/hosts` rather than DNS.
+- Floci is a nightly build (`docs/dev/compose.yaml`): its last release, 2.6.0, puts every load
+  balancer on one address, where the CA's and the PKI's would both need port 443.
 - The database's certificate is issued by Floci's CA, not by AWS's RDS CAs.
 - Floci controls Docker through its socket and runs the cluster privileged: run it on a development
   machine only. It pulls the images it runs (k3s, PostgreSQL, the registry) by tag, not by digest.

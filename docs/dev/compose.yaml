@@ -9,7 +9,9 @@ name: floci
 
 services:
   floci:
-    image: floci/floci:2.6.0@sha256:8e4febf54c41f18b68d7970e81143fea68ed5f50c54688fae0f23a122587a7b5
+    # A nightly build: load balancers get addresses of their own (FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC
+    # below), which 2.6.0 doesn't have. Move to the first release with it (2.7.0).
+    image: floci/floci:nightly-12042026@sha256:66321ddaeaf4b81321e60ee4db244792a58e96dfad3d273389c3c5787c8f57c7
     container_name: floci
     # Comes back with Docker after a reboot, and brings the cluster and the database back with it.
     restart: unless-stopped
