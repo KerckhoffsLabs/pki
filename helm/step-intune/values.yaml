@@ -26,7 +26,7 @@ intune:
   clientId: ""
   callerInfo: step-ca-scep
   # Microsoft endpoints. Leave empty for the commercial cloud. Set them for another Microsoft cloud,
-  # or, locally, to the Intune mock (values-local.yaml). Never point production at the mock.
+  # or, locally, to the Intune mock (env/local/values.yaml). Never point production at the mock.
   authorityHost: ""
   graphUrl: ""
   resourceUrl: ""

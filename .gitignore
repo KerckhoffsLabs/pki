@@ -1,6 +1,8 @@
-# Terraform: working directories, state, and the production files made from the *.example ones.
+# Terraform: working directories and state.
 .terraform/
 *.tfstate
 *.tfstate.*
-terraform/*/production.tfvars
-terraform/*/production.s3.tfbackend
+# The production files made from the *.example ones in each component's env/production.
+terraform/*/env/production/terraform.tfvars
+terraform/*/env/production/s3.tfbackend
+helm/*/env/production/values.yaml

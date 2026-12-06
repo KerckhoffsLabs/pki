@@ -36,7 +36,8 @@ spec:
               value: /etc/intune-mock/tls/tls.crt
             - name: MOCK_KEY
               value: /etc/intune-mock/tls/tls.key
-            # Must be the address the bridge uses (intune.authorityHost in values-local.yaml).
+            # Must be the address the bridge uses (intune.authorityHost in
+            # helm/step-intune/env/local/values.yaml).
             - name: MOCK_BASE_URL
               value: https://intune-mock.kerckhoffslabs.svc:8443
           securityContext:

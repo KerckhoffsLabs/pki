@@ -64,7 +64,7 @@ jobs:
       # default (certificates, key URI, admin provisioner, IDs, Secret names).
       - name: Validate rendered manifests
         run: |
-          for values in values-local.yaml values-production.example.yaml; do
+          for values in env/local/values.yaml env/production/values.example.yaml; do
             echo "::group::$values"
             helm template "${{ matrix.chart }}" "$CHART" \
               -f "$CHART/tests/values/minimal.yaml" -f "$CHART/$values" \

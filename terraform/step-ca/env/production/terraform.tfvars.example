@@ -1,4 +1,4 @@
-# Copy to production.tfvars (git-ignored) and adjust. See docs/pki-setup.md and
+# Copy to terraform.tfvars (git-ignored) and adjust. See docs/pki-setup.md and
 # docs/production-aws.md. The key choices can't be changed after the first apply.
 cluster_name = "step-ca"
 ca_name      = "Example Corp"

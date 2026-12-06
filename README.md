@@ -58,11 +58,11 @@ images/
 helm/
   step-ca/        Helm chart for step-ca
   step-intune/    Helm chart for the bridge
-                  each with values-local.yaml and values-production.example.yaml
 terraform/
   eks/            the EKS cluster
   step-ca/        step-ca's AWS resources: KMS keys, IAM role, RDS
-                  each with local.tfvars and production.tfvars.example
+                  each chart and module with env/<stage>/ (local, production): its values,
+                  or its terraform.tfvars and s3.tfbackend; production's are *.example
 docs/             the guides above
   dev/            Floci (AWS emulator) Compose file and Intune mock manifest
 .github/          CI for images, charts, Terraform and docs; release of images and charts to GHCR

@@ -155,7 +155,8 @@ The key is written unencrypted on purpose: step-ca reads it without a password, 
 is Secrets Manager, IAM and the read-only, in-memory mount.
 
 `terraform/step-ca` creates the secret, `step-ca/scep-ra-key`, and lets the step-ca role read it,
-and nothing else: set `scep_enabled = true` in your tfvars and apply, as in
+and nothing else: set `scep_enabled = true` in
+`terraform/step-ca/env/$TF_ENV/terraform.tfvars` and apply, as in
 [pki-setup.md](pki-setup.md#2-create-the-kms-keys). Terraform never holds the key itself: store it
 with the AWS CLI, then delete the local copy:
 
@@ -175,8 +176,8 @@ can't be optional.
 
 ## 2. Turn on SCEP, the CRL and the PKI hostname
 
-Uncomment the `scep:`, `ingress:` and `crl:` blocks in your step-ca values file (from
-`helm/step-ca/values-production.example.yaml`) and set:
+Uncomment the `scep:`, `ingress:` and `crl:` blocks in your step-ca values,
+`helm/step-ca/env/production/values.yaml` (made from `values.example.yaml` next to it), and set:
 
 - `ingress.host`: `$PKI_HOST`;
 - `alb.ingress.kubernetes.io/certificate-arn`: the ACM certificate's ARN;
@@ -196,7 +197,7 @@ another address.
 Then upgrade:
 
 ```bash
-helm upgrade step-ca helm/step-ca -n $NAMESPACE --reset-then-reuse-values -f my-values.yaml
+helm upgrade step-ca helm/step-ca -n $NAMESPACE --reset-then-reuse-values -f helm/step-ca/env/production/values.yaml
 kubectl -n $NAMESPACE rollout status deployment/step-ca
 kubectl -n $NAMESPACE get ingress step-ca-scep step-ca-crl
 ```
@@ -362,8 +363,9 @@ expiry date in `step-intune-tls`.
 
 ## 5. Install the bridge
 
-Copy `helm/step-intune/values-production.example.yaml` and set `intune.tenantId` and
-`intune.clientId` (and `image` when installing from a checkout, as for step-ca).
+Copy `helm/step-intune/env/production/values.example.yaml` to `helm/step-intune/env/production/values.yaml`
+(git-ignored) and set `intune.tenantId` and `intune.clientId` (and `image` when installing from a
+checkout, as for step-ca).
 
 The example also turns on **mutual TLS** (`clientAuth`): step-ca presents its own TLS certificate
 when it calls the webhooks, and the bridge answers `/validate` and `/notify` only to a certificate
@@ -377,7 +379,7 @@ published with the release, like step-ca's (`oci://ghcr.io/<owner>/<repo>/charts
 from the checkout:
 
 ```bash
-helm install step-intune helm/step-intune -n $NAMESPACE -f my-intune-values.yaml
+helm install step-intune helm/step-intune -n $NAMESPACE -f helm/step-intune/env/production/values.yaml
 kubectl -n $NAMESPACE rollout status deployment/step-intune
 kubectl -n $NAMESPACE logs deployment/step-intune | grep starting
 ```
