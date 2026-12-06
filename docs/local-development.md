@@ -323,7 +323,8 @@ kubectl create secret tls intune-mock-tls --cert=intune-mock.crt --key=intune-mo
 ```
 
 From the repository root, turn SCEP on: in `helm/step-ca/values-local.yaml`, uncomment
-`enabled: true` under `scep:` (the file already names the RA key Secret). Keeping it in the file,
+`enabled: true` under `scep:` (the file already names the RA key Secret) and under `crl:`, for the
+certificate revocation list. Keeping it in the file,
 rather than in a `--set`, means later upgrades with that file keep SCEP on.
 
 ```bash
@@ -343,11 +344,27 @@ kubectl rollout status deployment/intune-mock
 
 With `kubectl port-forward svc/step-ca 9443:443` running (restart it: the step-ca pod changed) and
 `STEPPATH` set as in step 7 of the main walkthrough, from `~/step-ca-local`. Each command asks for
-the `admin` provisioner's password:
+the `admin` provisioner's password. The certificate template is step-ca's default one plus the
+CRL's address, as in [intune.md](intune.md#3-scep-provisioner-and-webhooks), here the SCEP
+Service's name in the cluster:
 
 ```bash
+cat > scep.tpl <<EOF
+{
+  "subject": {{ toJson .Subject }},
+  "sans": {{ toJson .SANs }},
+{{- if typeIs "*rsa.PublicKey" .Insecure.CR.PublicKey }}
+  "keyUsage": ["keyEncipherment", "digitalSignature"],
+{{- else }}
+  "keyUsage": ["digitalSignature"],
+{{- end }}
+  "extKeyUsage": ["serverAuth", "clientAuth"],
+  "crlDistributionPoints": ["http://step-ca-scep.$NAMESPACE.svc/crl"]
+}
+EOF
 step ca provisioner add intune --type SCEP \
   --challenge "$(openssl rand -hex 32)" \
+  --x509-template scep.tpl \
   --include-root --encryption-algorithm-identifier 2 \
   --scep-decrypter-certificate-file ra.crt \
   --scep-decrypter-key-uri "softkms:path=/etc/step-ca/scep/ra.key"
@@ -417,7 +434,12 @@ cat device.crt ../intermediate_ca.crt > chain.crt
 step certificate verify chain.crt --roots ../root_ca.crt && echo OK
 ```
 
-`scepclient` saves the certificate alone; the intermediate completes the chain.
+`scepclient` saves the certificate alone; the intermediate completes the chain. It carries the
+CRL's address:
+
+```bash
+openssl x509 -in device.crt -noout -ext crlDistributionPoints
+```
 
 A refused one ends with `PKCSReq (19) request failed, failInfo: badRequest (2)` and no
 certificate. Run it in an empty directory: `scepclient` reuses a `csr.pem` left in the current
@@ -436,6 +458,22 @@ the thumbprint of `device.crt`:
 curl -s --cacert ../root_ca.crt --resolve intune-mock.$NAMESPACE.svc:8443:127.0.0.1 \
   https://intune-mock.$NAMESPACE.svc:8443/_mock/requests | jq -c '.[] | {kind, challenge, thumbprint}'
 ```
+
+### 9. Revoke
+
+Revoke `device.crt`, with the `svc/step-ca` port-forward running. step-ca asks for a provisioner
+and its password: pick `admin`.
+
+```bash
+cd ~/step-ca-local/device
+SERIAL=$(step certificate inspect device.crt --format json | jq -r .serial_number)
+step ca revoke --reason "test" $SERIAL
+curl -fsS http://localhost:8080/crl | openssl crl -inform DER -noout -text | grep -A1 'Serial Number'
+openssl x509 -in device.crt -noout -serial
+```
+
+The CRL, published again at the revocation, lists the certificate's serial number: the last
+command prints the same one.
 
 To clean up this part: `helm uninstall step-intune`, `kubectl delete -f docs/dev/intune-mock.yaml`,
 and delete the three Secrets.

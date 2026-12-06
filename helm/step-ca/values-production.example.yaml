@@ -63,6 +63,8 @@ service:
 #     # The NLB terminates TLS with an ACM certificate and forwards plain HTTP to step-ca's SCEP
 #     # listener, which serves only /scep and /crl: the admin API isn't reachable through it.
 #     port: 443
+#     # Plain HTTP for the CRL (http://<scep-host>/crl in certificates); devices still enroll on 443.
+#     crlPort: 80
 #     annotations:
 #       service.beta.kubernetes.io/aws-load-balancer-type: external
 #       service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
@@ -71,6 +73,10 @@ service:
 #       service.beta.kubernetes.io/aws-load-balancer-ssl-cert: arn:aws:acm:eu-west-1:123456789012:certificate/...
 #       service.beta.kubernetes.io/aws-load-balancer-ssl-ports: "443"
 #       service.beta.kubernetes.io/aws-load-balancer-ssl-negotiation-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+#
+# # The certificate revocation list, served at /crl on the SCEP Service (docs/intune.md).
+# crl:
+#   enabled: true
 
 resources:
   requests:

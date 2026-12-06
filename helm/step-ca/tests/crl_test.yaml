@@ -1,0 +1,67 @@
+suite: crl
+templates:
+  - templates/configmap-config.yaml
+  - templates/service-scep.yaml
+  - templates/deployment.yaml
+  - templates/configmap-certs.yaml
+values:
+  - values/minimal.yaml
+tests:
+  - it: is off by default
+    template: templates/configmap-config.yaml
+    asserts:
+      - notMatchRegex: {path: 'data["ca.json"]', pattern: '"crl"'}
+
+  - it: generates the CRL, again on every revocation
+    template: templates/configmap-config.yaml
+    set: {crl.enabled: true, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - matchRegex: {path: 'data["ca.json"]', pattern: '"crl": \{\s*"cacheDuration": "24h",\s*"enabled": true,\s*"generateOnRevoke": true\s*\}'}
+
+  - it: uses the given CRL lifetime
+    template: templates/configmap-config.yaml
+    set: {crl.enabled: true, crl.cacheDuration: 72h, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - matchRegex: {path: 'data["ca.json"]', pattern: '"cacheDuration": "72h"'}
+
+  - it: needs SCEP, whose Service publishes /crl
+    # Every template fails; helm stops at the first one it renders, the deployment.
+    template: templates/deployment.yaml
+    set: {crl.enabled: true}
+    asserts:
+      - failedTemplate:
+          errorMessage: "crl.enabled needs scep.enabled: the CRL is published on the SCEP Service (docs/intune.md)"
+
+  - it: adds no plain port to the SCEP Service by default
+    template: templates/service-scep.yaml
+    set: {scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - lengthEqual: {path: spec.ports, count: 1}
+
+  - it: adds a plain-HTTP port next to the TLS one, for the CRL
+    template: templates/service-scep.yaml
+    set:
+      scep.enabled: true
+      scep.raKey.existingSecret: scep-ra
+      scep.service.type: LoadBalancer
+      scep.service.port: 443
+      scep.service.crlPort: 80
+    asserts:
+      - equal:
+          path: spec.ports
+          value:
+            - {name: http, port: 443, targetPort: http, protocol: TCP}
+            - {name: crl, port: 80, targetPort: http, protocol: TCP}
+
+  - it: rejects a CRL port equal to the SCEP port
+    template: templates/service-scep.yaml
+    set: {scep.enabled: true, scep.raKey.existingSecret: scep-ra, scep.service.crlPort: 80}
+    asserts:
+      - failedTemplate:
+          errorMessage: "scep.service.crlPort must differ from scep.service.port (80)"
+
+  - it: rejects a CRL lifetime step-ca can't parse
+    template: templates/configmap-config.yaml
+    set: {crl.enabled: true, crl.cacheDuration: 1d, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - failedTemplate: {}

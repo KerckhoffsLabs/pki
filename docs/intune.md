@@ -64,7 +64,7 @@ KMS, and the [design rules](architecture.md#design-rules) make this exception ex
   or in the step-ca database: the provisioner only stores the file's path.
 
 **Devices reach a SCEP-only endpoint.** step-ca serves SCEP on a second, plain-HTTP listener that
-answers only `/scep/...` and `/crl`, never the admin API. The chart publishes that listener on its
+answers only `/scep/...` and `/crl` (the certificate revocation list), never the admin API. The chart publishes that listener on its
 own Service, `step-ca-scep`, so the main CA (and its admin API) stays internal even when devices
 enroll from the internet. A load balancer in front of it terminates TLS with a public certificate
 from ACM, so devices talk HTTPS.
@@ -172,7 +172,16 @@ Uncomment the `scep:` block in your step-ca values file (from
 - `service.beta.kubernetes.io/aws-load-balancer-ssl-cert`: the ACM certificate's ARN;
 - `service.beta.kubernetes.io/aws-load-balancer-scheme`: `internet-facing` or `internal` (see
   the table above);
-- optionally `scep.service.loadBalancerSourceRanges`, to limit the client networks.
+- optionally `scep.service.loadBalancerSourceRanges`, to limit the client networks;
+- `scep.service.crlPort: 80` and `crl.enabled: true`, for the certificate revocation list
+  ([Revoking a certificate](#revoking-a-certificate)).
+
+With `crlPort`, the load balancer also listens on port 80, in plain HTTP: it isn't in
+`aws-load-balancer-ssl-ports`. Certificates point there for the CRL, at `http://$SCEP_HOST/crl`,
+because revocation checkers expect `http://` CRL addresses. Port 80 reaches the same listener, so
+it answers `/scep/...` too, but devices keep enrolling over HTTPS: their profile's SCEP URL is
+`https://` (step 7). The source ranges apply to both ports, and whoever checks revocation (VPN or
+Wi-Fi servers, for example) must be able to reach port 80.
 
 Then upgrade:
 
@@ -188,12 +197,32 @@ it internal.
 
 ## 3. SCEP provisioner and webhooks
 
+Write its certificate template: step-ca's default one, plus the CRL's address, so that whoever
+checks a device's certificate knows where to look for its revocation:
+
+```bash
+cat > scep.tpl <<EOF
+{
+  "subject": {{ toJson .Subject }},
+  "sans": {{ toJson .SANs }},
+{{- if typeIs "*rsa.PublicKey" .Insecure.CR.PublicKey }}
+  "keyUsage": ["keyEncipherment", "digitalSignature"],
+{{- else }}
+  "keyUsage": ["digitalSignature"],
+{{- end }}
+  "extKeyUsage": ["serverAuth", "clientAuth"],
+  "crlDistributionPoints": ["http://$SCEP_HOST/crl"]
+}
+EOF
+```
+
 Create the provisioner. It refers to the mounted RA key by path; only that path and the RA
 certificate go into the database:
 
 ```bash
 step ca provisioner add intune --type SCEP \
   --challenge "$(openssl rand -hex 32)" \
+  --x509-template scep.tpl \
   --include-root --encryption-algorithm-identifier 2 \
   --scep-decrypter-certificate-file ra.crt \
   --scep-decrypter-key-uri "softkms:path=/etc/step-ca/scep/ra.key"
@@ -205,6 +234,9 @@ step ca provisioner add intune --type SCEP \
   device's challenge with this value, and without one it would accept an *empty* challenge: any
   client could get a certificate.
 
+- `--x509-template`: certificates carry the CRL's address. Without `crl.enabled`, leave it out.
+  On an existing provisioner: `step ca provisioner update intune --x509-template scep.tpl`; it
+  applies to certificates issued from then on.
 - `--include-root`: GetCACert returns the root too, which Windows needs to match the root in its
   SCEP profile.
 - `--encryption-algorithm-identifier 2`: AES-256-CBC. Windows rejects the default (DES).
@@ -360,10 +392,13 @@ curl -fsS "https://$SCEP_HOST/scep/intune?operation=GetCACaps"
 curl -fsS "https://$SCEP_HOST/scep/intune?operation=GetCACert" \
   | openssl pkcs7 -inform DER -print_certs -noout | grep subject
 curl -s -o /dev/null -w '%{http_code}\n' "https://$SCEP_HOST/admin/provisioners"
+curl -fsS "http://$SCEP_HOST/crl" | openssl crl -inform DER -noout -issuer -nextupdate
 ```
 
 The first lists the capabilities (`AES`, `SHA-256`, ...). The second shows the RA certificate,
-the intermediate and the root. The third prints `404`: the admin API isn't on this endpoint.
+the intermediate and the root. The third prints `404`: the admin API isn't on this endpoint. The
+last shows the CRL, issued by the intermediate and valid for `crl.cacheDuration` (24 hours by
+default).
 
 ## 7. Intune profiles
 
@@ -404,6 +439,29 @@ certificate appears in `Cert:\LocalMachine\My`, issued by your intermediate. On 
 kubectl -n $NAMESPACE logs deployment/step-intune | grep -iE "validat|notif"
 kubectl -n $NAMESPACE logs deployment/step-ca | grep '/scep/'
 ```
+
+## Revoking a certificate
+
+Revoke a device's certificate in step-ca, by its serial number. Retiring or wiping the device in
+Intune doesn't: the bridge only answers step-ca's `/validate` and `/notify` calls, and nothing
+carries revocations from Intune back to step-ca.
+
+```bash
+SERIAL=$(step certificate inspect device.crt --format json | jq -r .serial_number)
+step ca revoke --reason "device retired" $SERIAL
+```
+
+Without the certificate file, take the serial number from the device (`Cert:\LocalMachine\My`);
+Windows shows it in hexadecimal, and `step ca revoke` wants it in decimal. `step ca revoke` asks
+for a provisioner and its password: use the admin one ([administration.md](administration.md)).
+
+step-ca publishes a new CRL at once (`generateOnRevoke`), and otherwise renews it before it
+expires. A checker that already downloaded the previous CRL may keep using it until its
+`nextUpdate`, so a revocation can take up to `crl.cacheDuration` to be seen everywhere.
+
+The intermediate certificate carries no CRL address: only device certificates do. A checker set to
+require revocation information for the whole chain (some VPN or RADIUS servers can be) would also
+need a CRL signed by the root key, which this setup doesn't publish.
 
 ## Rotation
 

@@ -93,6 +93,18 @@ scep:
     annotations: {}
     # Optional, LoadBalancer only. Client networks allowed to reach it, e.g. [203.0.113.0/24].
     loadBalancerSourceRanges: []
+    # Optional. A second, plain-HTTP port on the Service, e.g. 80, when the load balancer terminates
+    # TLS on `port`: the CRL's URL in certificates is http://. It answers /scep/... too (same
+    # listener); devices keep enrolling over HTTPS. 0: none.
+    crlPort: 0
+
+# Certificate revocation list (docs/intune.md). Off by default. Needs scep.enabled: the CRL is
+# served at /crl on the SCEP Service. step-ca regenerates it on every revocation and before it
+# expires.
+crl:
+  enabled: false
+  # How long a published CRL is valid (its nextUpdate). Clients cache it up to that long.
+  cacheDuration: 24h
 
 resources:
   requests:

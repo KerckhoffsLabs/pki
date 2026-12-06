@@ -51,6 +51,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 
 {{/* Fails when a certificate is missing and no existing ConfigMap provides them. */}}
 {{- define "step-ca.validate" -}}
+{{- if and .Values.crl.enabled (not .Values.scep.enabled) }}
+{{- fail "crl.enabled needs scep.enabled: the CRL is published on the SCEP Service (docs/intune.md)" }}
+{{- end }}
 {{- if and (has .Values.db.sslMode (list "verify-ca" "verify-full")) (not .Values.db.sslRootCert.configMap) (not .Values.db.sslRootCert.systemRoots) }}
 {{- fail (printf "db.sslMode %s needs the CA that signed the database certificate: set db.sslRootCert.configMap (for RDS, the RDS CA bundle), or db.sslRootCert.systemRoots=true if it chains to a public CA" .Values.db.sslMode) }}
 {{- end }}
@@ -81,6 +84,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 -}}
 {{- if .Values.scep.enabled }}
 {{- $_ := set $config "insecureAddress" ":9080" }}
+{{- end }}
+{{- if .Values.crl.enabled }}
+{{- $_ := set $config "crl" (dict "enabled" true "generateOnRevoke" true "cacheDuration" .Values.crl.cacheDuration) }}
 {{- end }}
 {{- toPrettyJson $config }}
 {{- end }}
