@@ -492,7 +492,7 @@ SCEP Service is a NodePort and the load balancer targets the node (`targetType: 
 Tag the subnets for load balancers and install the controller, as in production:
 
 ```bash
-PKI_HOST=pki.kerckhoffslabs.test
+PKI_HOST=pki.kerckhoffslabs.local
 for subnet in $(echo "$TF_VAR_subnet_ids" | jq -r '.[]'); do
   aws ec2 create-tags --resources $subnet --tags Key=kubernetes.io/role/elb,Value=1
 done
