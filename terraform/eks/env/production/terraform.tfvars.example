@@ -1,4 +1,4 @@
-# Copy to production.tfvars (git-ignored) and adjust. See docs/production-aws.md.
+# Copy to terraform.tfvars (git-ignored) and adjust. See docs/production-aws.md.
 cluster_name = "step-ca"
 # The existing VPC's private subnets, in at least two Availability Zones.
 subnet_ids = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]

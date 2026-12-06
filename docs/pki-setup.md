@@ -58,7 +58,7 @@ first ([production-aws.md](production-aws.md#the-eks-cluster), or step 3 of the 
 ## 1. Choose the key types, root source and lifetimes
 
 These choices can't be changed once the keys and certificates exist. The key types and the root
-source go in `terraform/step-ca/$TF_ENV.tfvars`, before its first apply:
+source go in `terraform/step-ca/env/$TF_ENV/terraform.tfvars`, before its first apply:
 
 ```hcl
 ca_name = "Example Corp"
@@ -111,8 +111,8 @@ so they can be replicated to a second region for disaster recovery (see
 The root key signs the certificates in step 3A, so enable it for this apply:
 
 ```bash
-terraform -chdir=$REPO/terraform/step-ca init -reconfigure -backend-config=$TF_ENV.s3.tfbackend
-terraform -chdir=$REPO/terraform/step-ca apply -var-file=$TF_ENV.tfvars -var root_key_enabled=true
+terraform -chdir=$REPO/terraform/step-ca init -reconfigure -backend-config=env/$TF_ENV/s3.tfbackend
+terraform -chdir=$REPO/terraform/step-ca apply -var-file=env/$TF_ENV/terraform.tfvars -var root_key_enabled=true
 ```
 
 On path B there is no root key: leave out `-var root_key_enabled=true`.
@@ -245,7 +245,7 @@ After this ceremony, nothing needs the root key until the next renewal. Disable 
 without `root_key_enabled`:
 
 ```bash
-terraform -chdir=$REPO/terraform/step-ca apply -var-file=$TF_ENV.tfvars
+terraform -chdir=$REPO/terraform/step-ca apply -var-file=env/$TF_ENV/terraform.tfvars
 ```
 
 Re-enable it (`-var root_key_enabled=true`) only for a renewal. The key policies in

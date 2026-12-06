@@ -94,7 +94,7 @@ export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_PAGER
 export KUBECONFIG=$HOME/step-ca-local/kubeconfig
 # The production guide's variables.
 export ACCOUNT_ID=000000000000 CLUSTER=step-ca-local NAMESPACE=kerckhoffslabs PKI=$HOME/step-ca-local
-# Terraform: the repository, local.tfvars and local.s3.tfbackend, and the cluster's subnets.
+# Terraform: the repository, the modules' env/local files, and the cluster's subnets.
 export REPO=$REPO TF_ENV=local TF_VAR_subnet_ids='$SUBNETS'
 EOF
 chmod 600 floci.env
@@ -113,14 +113,14 @@ aws s3api create-bucket --bucket pki-terraform-state
 ## 3. Create the EKS cluster
 
 ```bash
-terraform -chdir=$REPO/terraform/eks init -reconfigure -backend-config=$TF_ENV.s3.tfbackend
-terraform -chdir=$REPO/terraform/eks apply -var-file=$TF_ENV.tfvars
+terraform -chdir=$REPO/terraform/eks init -reconfigure -backend-config=env/$TF_ENV/s3.tfbackend
+terraform -chdir=$REPO/terraform/eks apply -var-file=env/$TF_ENV/terraform.tfvars
 aws eks update-kubeconfig --name $CLUSTER
 kubectl get nodes
 ```
 
 This is the production cluster's code (production-aws.md, "The EKS cluster"), with
-`terraform/eks/local.tfvars`: one node, a public API endpoint, and the `admin` user as the cluster's
+`terraform/eks/env/local/terraform.tfvars`: one node, a public API endpoint, and the `admin` user as the cluster's
 administrator. The cluster takes under a minute. `kubectl` signs in with `aws eks get-token`, so it
 needs `floci.env` sourced, like everything else in this guide.
 
@@ -154,14 +154,14 @@ Floci's load balancers reach the cluster's node, not its pods: the local values 
 ## 4. Create step-ca's AWS resources
 
 This is step 2 of [pki-setup.md](pki-setup.md), done here: `terraform/step-ca` creates the CA's KMS
-keys (`RSA_2048`, for the Intune walkthrough, in `terraform/step-ca/local.tfvars`), step-ca's IAM
+keys (`RSA_2048`, for the Intune walkthrough, in `terraform/step-ca/env/local/terraform.tfvars`), step-ca's IAM
 role and Pod Identity association, its RDS instance, and the secret for the Intune walkthrough's RA
 key (`scep_enabled`), still empty. The root key is enabled for the ceremony.
 
 ```bash
 cd ~/step-ca-local
-terraform -chdir=$REPO/terraform/step-ca init -reconfigure -backend-config=$TF_ENV.s3.tfbackend
-terraform -chdir=$REPO/terraform/step-ca apply -var-file=$TF_ENV.tfvars -var root_key_enabled=true
+terraform -chdir=$REPO/terraform/step-ca init -reconfigure -backend-config=env/$TF_ENV/s3.tfbackend
+terraform -chdir=$REPO/terraform/step-ca apply -var-file=env/$TF_ENV/terraform.tfvars -var root_key_enabled=true
 for output in db_host:RDS_HOST root_key_id:ROOT_KEY_ID intermediate_key_id:INT_KEY_ID \
   intermediate_key_uri:INT_KEY_URI; do
   echo "export ${output#*:}=$(terraform -chdir=$REPO/terraform/step-ca output -raw ${output%:*})"
@@ -188,7 +188,7 @@ docker push $REGISTRY/step-ca:dev
 
 The build compiles step-ca from source and takes a few minutes the first time. The cluster pulls the
 image under its AWS name, `000000000000.dkr.ecr.us-east-1.amazonaws.com/step-ca:dev`, which Floci
-serves from its registry; `helm/step-ca/values-local.yaml` uses that name.
+serves from its registry; `helm/step-ca/env/local/values.yaml` uses that name.
 
 ## 6. Follow the production guide
 
@@ -198,7 +198,7 @@ namespace exists. The differences:
 
 - **Step 1** ([pki-setup.md](pki-setup.md)): work in `~/step-ca-local`, not `~/step-ca-pki`.
   **Path A** (new root). In its step 1, set only the shell variables: the key types are already in
-  `local.tfvars`. Skip its step 2: step 4 above applied it, and `floci.env` holds the key IDs. Then
+  `terraform/step-ca/env/local/terraform.tfvars`. Skip its step 2: step 4 above applied it, and `floci.env` holds the key IDs. Then
   do steps 3A to 5, and disable the root key ("Protect the root key").
 - **Step 4**: `RDS_HOST` is already set. For the CA bundle, give step-ca Floci's CA instead of
   AWS's RDS bundle:
@@ -211,7 +211,7 @@ Skip step 5: the image is in Floci's ECR. Then, instead of steps 6 and 7, instal
 repository root with the local values, which are the production values with local names:
 
 ```bash
-helm install step-ca helm/step-ca -f helm/step-ca/values-local.yaml \
+helm install step-ca helm/step-ca -f helm/step-ca/env/local/values.yaml \
   --set db.host="$RDS_HOST" \
   --set-file certificates.root=$PKI/root_ca.crt \
   --set-file certificates.intermediate=$PKI/intermediate_ca.crt \
@@ -291,7 +291,7 @@ and the bridge's Secrets created with `kubectl`.
 
 **The CA keys must be RSA** (Windows and Intune require it). If you created the PKI with the
 ECDSA defaults, start over with RSA: follow [Cleanup](#cleanup) to remove everything, then redo
-this guide from step 1 with `RSA_2048` for both keys in `terraform/step-ca/local.tfvars` (the
+this guide from step 1 with `RSA_2048` for both keys in `terraform/step-ca/env/local/terraform.tfvars` (the
 default there).
 
 Every command below runs with `floci.env` sourced.
@@ -372,7 +372,7 @@ kubectl -n kube-system set env daemonset/secrets-provider-aws-secrets-store-csi-
 kubectl -n kube-system rollout status daemonset/secrets-provider-aws-secrets-store-csi-driver-provider-aws
 ```
 
-Store the RA key in the secret `terraform/step-ca` created (`scep_enabled` in `local.tfvars`), and
+Store the RA key in the secret `terraform/step-ca` created (`scep_enabled` in `terraform/step-ca/env/local/terraform.tfvars`), and
 the bridge's and the mock's certificates in Secrets, from `~/step-ca-local`:
 
 ```bash
@@ -381,7 +381,7 @@ kubectl create secret tls step-intune-tls --cert=step-intune.crt --key=step-intu
 kubectl create secret tls intune-mock-tls --cert=intune-mock.crt --key=intune-mock.key
 ```
 
-From the repository root, turn SCEP on: in `helm/step-ca/values-local.yaml`, uncomment the three
+From the repository root, turn SCEP on: in `helm/step-ca/env/local/values.yaml`, uncomment the three
 `enabled: true` lines, under `scep:`, `ingress:` and `crl:`. step-ca then mounts the RA key from
 Floci's Secrets Manager, with its own role. They publish SCEP over HTTPS and the
 certificate revocation list over HTTP on `pki.kerckhoffslabs.local`, through an Application Load
@@ -391,7 +391,7 @@ Keeping them in the file, rather than in `--set` flags, means later upgrades wit
 SCEP on. Give the load balancer its certificate:
 
 ```bash
-helm upgrade step-ca helm/step-ca --reset-then-reuse-values -f helm/step-ca/values-local.yaml \
+helm upgrade step-ca helm/step-ca --reset-then-reuse-values -f helm/step-ca/env/local/values.yaml \
   --set-string "ingress.annotations.alb\.ingress\.kubernetes\.io/certificate-arn=$CERT_ARN"
 kubectl rollout status deployment/step-ca
 ```
@@ -465,11 +465,11 @@ rm webhook-validate.txt webhook-notify.txt
 From the repository root:
 
 ```bash
-helm install step-intune helm/step-intune -f helm/step-intune/values-local.yaml
+helm install step-intune helm/step-intune -f helm/step-intune/env/local/values.yaml
 kubectl rollout status deployment/step-intune
 ```
 
-`values-local.yaml` points the bridge at the mock, makes it trust the local root, and turns on
+`helm/step-intune/env/local/values.yaml` points the bridge at the mock, makes it trust the local root, and turns on
 mutual TLS: the bridge answers `/validate` and `/notify` only to step-ca's own certificate
 (`step-ca.kerckhoffslabs.svc`), and its `starting` log line shows `mtls=true`. Its log also warns
 that the Microsoft endpoints aren't Microsoft's: expected here.
@@ -578,11 +578,11 @@ there (`\dt`).
 
 ## Changing the configuration
 
-Change `helm/step-ca/values-local.yaml` (or add `--set` flags) and upgrade. The pod restarts by
+Change `helm/step-ca/env/local/values.yaml` (or add `--set` flags) and upgrade. The pod restarts by
 itself when `ca.json` or the certificates change:
 
 ```bash
-helm upgrade step-ca helm/step-ca --reset-then-reuse-values -f helm/step-ca/values-local.yaml
+helm upgrade step-ca helm/step-ca --reset-then-reuse-values -f helm/step-ca/env/local/values.yaml
 ```
 
 After rebuilding the image, push it again (step 5) and restart step-ca
@@ -597,14 +597,14 @@ Stop Floci, then the containers it started (Floci stops the database when it sto
 cluster, the registry or the load balancers):
 
 ```bash
-docker compose -f docs/dev/compose.yaml stop
+docker compose -f $REPO/docs/dev/compose.yaml stop
 docker ps -q --filter name=floci-aws- | xargs -r docker stop
 ```
 
 Starting Floci is enough to bring them all back, with their data:
 
 ```bash
-docker compose -f docs/dev/compose.yaml start
+docker compose -f $REPO/docs/dev/compose.yaml start
 ```
 
 The pods restart with the cluster, and the load balancers keep their addresses, so the
@@ -644,8 +644,8 @@ stop Floci and delete its volumes, then the working directory.
 ```bash
 cd $REPO
 terraform -chdir=$REPO/terraform/step-ca state rm aws_kms_key.intermediate 'aws_kms_key.root[0]'
-terraform -chdir=$REPO/terraform/step-ca destroy -var-file=$TF_ENV.tfvars
-terraform -chdir=$REPO/terraform/eks destroy -var-file=$TF_ENV.tfvars
+terraform -chdir=$REPO/terraform/step-ca destroy -var-file=env/$TF_ENV/terraform.tfvars
+terraform -chdir=$REPO/terraform/eks destroy -var-file=env/$TF_ENV/terraform.tfvars
 docker ps -aq --filter name=floci-aws- | xargs -r docker rm -f
 docker compose -f docs/dev/compose.yaml down -v
 docker volume ls -q --filter name=floci-aws- | xargs -r docker volume rm

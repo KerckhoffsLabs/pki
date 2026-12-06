@@ -8,7 +8,8 @@ terraform {
     }
   }
 
-  # Configured per environment: terraform init -backend-config=<environment>.s3.tfbackend
+  # Configured per environment: terraform init -backend-config=env/<environment>/s3.tfbackend
+  # (docs/production-aws.md).
   backend "s3" {}
 }
 

@@ -34,22 +34,20 @@ On the operator workstation, with a checkout of this repository:
 
 Terraform creates every AWS resource: `terraform/eks` the cluster, and `terraform/step-ca` the CA's
 keys, step-ca's IAM role and its database. Each runs once per environment, with a variables file
-and a state backend file of your own, made from the examples next to them:
+and a state backend file of your own, in the module's `env/<environment>/`. Make production's from
+the examples there, from the repository root:
 
 ```bash
-cd terraform/eks
-cp production.tfvars.example production.tfvars
-cp production.s3.tfbackend.example production.s3.tfbackend
-cd ../step-ca
-cp production.tfvars.example production.tfvars
-cp production.s3.tfbackend.example production.s3.tfbackend
-cd ../..
+for module in eks step-ca; do
+  cp terraform/$module/env/production/terraform.tfvars.example terraform/$module/env/production/terraform.tfvars
+  cp terraform/$module/env/production/s3.tfbackend.example terraform/$module/env/production/s3.tfbackend
+done
 ```
 
 Fill them in: your subnets, admins and state bucket, and for step-ca the choices of
-[pki-setup.md](pki-setup.md) step 1. Both `production.*` files are git-ignored.
+[pki-setup.md](pki-setup.md) step 1. The copies are git-ignored.
 
-In `terraform/eks/production.tfvars`, `admin_principal_arns` must include your own IAM role: the
+In `terraform/eks/env/production/terraform.tfvars`, `admin_principal_arns` must include your own IAM role: the
 cluster's creator gets no access of its own. Give the role's ARN
 (`arn:aws:iam::<account>:role/<name>`), not the `assumed-role` session ARN that
 `aws sts get-caller-identity` prints.
@@ -60,11 +58,12 @@ Set these variables, from the repository root; the commands below use them:
 export REPO=$PWD TF_ENV=production
 export AWS_REGION=eu-west-1
 export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-export CLUSTER=step-ca          # cluster_name in both production.tfvars
+export CLUSTER=step-ca          # cluster_name in both production terraform.tfvars
 export NAMESPACE=kerckhoffslabs
 ```
 
-`TF_ENV` picks the variables and backend files (`$TF_ENV.tfvars`, `$TF_ENV.s3.tfbackend`), so the
+`TF_ENV` picks the environment's variables and backend files
+(`env/$TF_ENV/terraform.tfvars` and `env/$TF_ENV/s3.tfbackend` in each module), so the
 Terraform commands in these guides are the same locally and in production. Every `init` has
 `-reconfigure`: a checkout used for the local guide too switches state backends without copying
 Floci's state into your bucket.
@@ -72,8 +71,8 @@ Floci's state into your bucket.
 ### The EKS cluster
 
 ```bash
-terraform -chdir=$REPO/terraform/eks init -reconfigure -backend-config=$TF_ENV.s3.tfbackend
-terraform -chdir=$REPO/terraform/eks apply -var-file=$TF_ENV.tfvars
+terraform -chdir=$REPO/terraform/eks init -reconfigure -backend-config=env/$TF_ENV/s3.tfbackend
+terraform -chdir=$REPO/terraform/eks apply -var-file=env/$TF_ENV/terraform.tfvars
 aws eks update-kubeconfig --name $CLUSTER
 kubectl create namespace $NAMESPACE
 ```
@@ -222,8 +221,8 @@ package is private, log in first: `helm registry login ghcr.io` with a token tha
 `read:packages`. Installing from a checkout of this repository (`helm/step-ca`) works too; then set
 `image.repository` and `image.tag` yourself.
 
-Copy `helm/step-ca/values-production.example.yaml` to your own values file and replace the
-placeholders:
+Copy `helm/step-ca/env/production/values.example.yaml` to `helm/step-ca/env/production/values.yaml`
+(git-ignored) and replace the placeholders:
 
 - `image.repository` and `image.tag` (only when installing from a checkout);
 - `ca.dnsNames`;
@@ -234,7 +233,7 @@ Then install it:
 
 ```bash
 PKI=~/step-ca-pki
-helm install step-ca helm/step-ca -n $NAMESPACE -f my-values.yaml \
+helm install step-ca helm/step-ca -n $NAMESPACE -f helm/step-ca/env/production/values.yaml \
   --set-file certificates.root=$PKI/root_ca.crt \
   --set-file certificates.intermediate=$PKI/intermediate_ca.crt \
   --set kms.intermediateKey="$INT_KEY_URI" \
@@ -335,7 +334,7 @@ kubectl -n $NAMESPACE rollout restart deployment/step-ca
 To change values or move to a new image tag:
 
 ```bash
-helm upgrade step-ca helm/step-ca -n $NAMESPACE --reset-then-reuse-values -f my-values.yaml
+helm upgrade step-ca helm/step-ca -n $NAMESPACE --reset-then-reuse-values -f helm/step-ca/env/production/values.yaml
 ```
 
 `--reset-then-reuse-values` keeps the values you set at install time (certificates, key URI,
@@ -360,7 +359,7 @@ aws kms replicate-key --key-id "$INT_KEY_ID" --replica-region $DR_REGION \
 ```
 
 Allow the step-ca role to use the replica too: add its ARN to `intermediate_replica_key_arns` in
-`production.tfvars`, and apply `terraform/step-ca` again:
+`terraform/step-ca/env/production/terraform.tfvars`, and apply `terraform/step-ca` again:
 
 ```text
 intermediate_replica_key_arns = ["arn:aws:kms:<DR_REGION>:<ACCOUNT_ID>:key/<INT_KEY_ID>"]

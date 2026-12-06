@@ -62,7 +62,7 @@ helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.
 for chart in step-ca step-intune; do
   helm unittest helm/$chart && helm/$chart/tests/checksum.sh
   helm lint --strict helm/$chart -f helm/$chart/tests/values/minimal.yaml
-  for values in values-local.yaml values-production.example.yaml; do
+  for values in env/local/values.yaml env/production/values.example.yaml; do
     helm template $chart helm/$chart -f helm/$chart/tests/values/minimal.yaml \
       -f helm/$chart/$values | kubeconform -strict -summary
   done
