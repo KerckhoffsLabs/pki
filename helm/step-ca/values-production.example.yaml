@@ -77,6 +77,8 @@ service:
 # # The certificate revocation list, served at /crl on the SCEP Service (docs/intune.md).
 # crl:
 #   enabled: true
+#   # The address in the SCEP certificate template (crlDistributionPoints), exactly.
+#   idpURL: http://scep.example.com/crl
 
 resources:
   requests:

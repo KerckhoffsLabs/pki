@@ -54,6 +54,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if and .Values.crl.enabled (not .Values.scep.enabled) }}
 {{- fail "crl.enabled needs scep.enabled: the CRL is published on the SCEP Service (docs/intune.md)" }}
 {{- end }}
+{{- if and .Values.crl.enabled (not .Values.crl.idpURL) }}
+{{- fail "crl.idpURL is required with crl.enabled: the CRL's address, the same as in the SCEP certificate template (docs/intune.md)" }}
+{{- end }}
 {{- if and (has .Values.db.sslMode (list "verify-ca" "verify-full")) (not .Values.db.sslRootCert.configMap) (not .Values.db.sslRootCert.systemRoots) }}
 {{- fail (printf "db.sslMode %s needs the CA that signed the database certificate: set db.sslRootCert.configMap (for RDS, the RDS CA bundle), or db.sslRootCert.systemRoots=true if it chains to a public CA" .Values.db.sslMode) }}
 {{- end }}
@@ -86,7 +89,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- $_ := set $config "insecureAddress" ":9080" }}
 {{- end }}
 {{- if .Values.crl.enabled }}
-{{- $_ := set $config "crl" (dict "enabled" true "generateOnRevoke" true "cacheDuration" .Values.crl.cacheDuration) }}
+{{- $_ := set $config "crl" (dict "enabled" true "generateOnRevoke" true "cacheDuration" .Values.crl.cacheDuration "idpURL" .Values.crl.idpURL) }}
 {{- end }}
 {{- toPrettyJson $config }}
 {{- end }}

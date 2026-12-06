@@ -44,4 +44,5 @@ scep:
 # The certificate revocation list, at http://step-ca-scep.kerckhoffslabs.svc/crl.
 crl:
   # enabled: true
-  cacheDuration: 24h
+  # The address in the SCEP certificate template (crlDistributionPoints), exactly.
+  idpURL: http://step-ca-scep.kerckhoffslabs.svc/crl

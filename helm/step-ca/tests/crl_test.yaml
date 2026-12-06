@@ -12,15 +12,23 @@ tests:
     asserts:
       - notMatchRegex: {path: 'data["ca.json"]', pattern: '"crl"'}
 
-  - it: generates the CRL, again on every revocation
+  - it: generates the CRL, again on every revocation, naming its own address
     template: templates/configmap-config.yaml
+    set: {crl.enabled: true, crl.idpURL: "http://scep.example.test/crl", scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - matchRegex: {path: 'data["ca.json"]', pattern: '"crl": \{\s*"cacheDuration": "24h",\s*"enabled": true,\s*"generateOnRevoke": true,\s*"idpURL": "http://scep.example.test/crl"\s*\}'}
+
+  - it: requires the CRL's address
+    # Every template fails; helm stops at the first one it renders, the deployment.
+    template: templates/deployment.yaml
     set: {crl.enabled: true, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
     asserts:
-      - matchRegex: {path: 'data["ca.json"]', pattern: '"crl": \{\s*"cacheDuration": "24h",\s*"enabled": true,\s*"generateOnRevoke": true\s*\}'}
+      - failedTemplate:
+          errorMessage: "crl.idpURL is required with crl.enabled: the CRL's address, the same as in the SCEP certificate template (docs/intune.md)"
 
   - it: uses the given CRL lifetime
     template: templates/configmap-config.yaml
-    set: {crl.enabled: true, crl.cacheDuration: 72h, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    set: {crl.enabled: true, crl.idpURL: "http://scep.example.test/crl", crl.cacheDuration: 72h, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
     asserts:
       - matchRegex: {path: 'data["ca.json"]', pattern: '"cacheDuration": "72h"'}
 
@@ -62,6 +70,12 @@ tests:
 
   - it: rejects a CRL lifetime step-ca can't parse
     template: templates/configmap-config.yaml
-    set: {crl.enabled: true, crl.cacheDuration: 1d, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    set: {crl.enabled: true, crl.idpURL: "http://scep.example.test/crl", crl.cacheDuration: 1d, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects a CRL address that isn't a URL
+    template: templates/configmap-config.yaml
+    set: {crl.enabled: true, crl.idpURL: "scep.example.test/crl", scep.enabled: true, scep.raKey.existingSecret: scep-ra}
     asserts:
       - failedTemplate: {}

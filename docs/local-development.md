@@ -324,7 +324,8 @@ kubectl create secret tls intune-mock-tls --cert=intune-mock.crt --key=intune-mo
 
 From the repository root, turn SCEP on: in `helm/step-ca/values-local.yaml`, uncomment
 `enabled: true` under `scep:` (the file already names the RA key Secret) and under `crl:`, for the
-certificate revocation list. Keeping it in the file,
+certificate revocation list. Its `idpURL`, the CRL's address, is the SCEP Service's name in the
+cluster, `http://step-ca-scep.kerckhoffslabs.svc/crl`: change it if your namespace differs. Keeping it in the file,
 rather than in a `--set`, means later upgrades with that file keep SCEP on.
 
 ```bash
@@ -345,8 +346,8 @@ kubectl rollout status deployment/intune-mock
 With `kubectl port-forward svc/step-ca 9443:443` running (restart it: the step-ca pod changed) and
 `STEPPATH` set as in step 7 of the main walkthrough, from `~/step-ca-local`. Each command asks for
 the `admin` provisioner's password. The certificate template is step-ca's default one plus the
-CRL's address, as in [intune.md](intune.md#3-scep-provisioner-and-webhooks), here the SCEP
-Service's name in the cluster:
+CRL's address, as in [intune.md](intune.md#3-scep-provisioner-and-webhooks): the same as `idpURL`
+in `values-local.yaml`.
 
 ```bash
 cat > scep.tpl <<EOF
@@ -468,12 +469,17 @@ and its password: pick `admin`.
 cd ~/step-ca-local/device
 SERIAL=$(step certificate inspect device.crt --format json | jq -r .serial_number)
 step ca revoke --reason "test" $SERIAL
-curl -fsS http://localhost:8080/crl | openssl crl -inform DER -noout -text | grep -A1 'Serial Number'
+curl -fsS http://localhost:8080/crl | openssl crl -inform DER -out crl.pem
+openssl crl -in crl.pem -noout -text | grep -A1 'Serial Number'
 openssl x509 -in device.crt -noout -serial
+openssl verify -crl_check -CRLfile crl.pem -CAfile ../root_ca.crt -untrusted ../intermediate_ca.crt \
+  device.crt
 ```
 
-The CRL, published again at the revocation, lists the certificate's serial number: the last
-command prints the same one.
+The CRL, published again at the revocation, lists the certificate's serial number: the third
+command prints the same one. The last checks the certificate the way a relying party would, with
+the CRL, and fails with `certificate revoked`. Run before the revocation, it prints `device.crt:
+OK`: the CRL's address matches the certificate's, so the CRL applies to it.
 
 To clean up this part: `helm uninstall step-intune`, `kubectl delete -f docs/dev/intune-mock.yaml`,
 and delete the three Secrets.

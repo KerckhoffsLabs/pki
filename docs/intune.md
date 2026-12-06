@@ -100,8 +100,13 @@ Work in the PKI directory from pki-setup.md (`cd $PKI`) and set:
 
 ```bash
 SCEP_HOST=scep.example.com
+CRL_URL=http://$SCEP_HOST/crl
 KMS="awskms:region=$AWS_REGION"
 ```
+
+`CRL_URL` is the certificate revocation list's address. It goes into every certificate, so pick one
+you can keep for their whole lifetime. Another name than `$SCEP_HOST` works too, such as
+`http://crl.example.com/crl`, if it points to the SCEP load balancer in DNS (step 2).
 
 ## 1. The RA certificate and key
 
@@ -173,12 +178,16 @@ Uncomment the `scep:` block in your step-ca values file (from
 - `service.beta.kubernetes.io/aws-load-balancer-scheme`: `internet-facing` or `internal` (see
   the table above);
 - optionally `scep.service.loadBalancerSourceRanges`, to limit the client networks;
-- `scep.service.crlPort: 80` and `crl.enabled: true`, for the certificate revocation list
-  ([Revoking a certificate](#revoking-a-certificate)).
+- `scep.service.crlPort: 80`, `crl.enabled: true` and `crl.idpURL`: the value of `$CRL_URL`, for
+  the certificate revocation list ([Revoking a certificate](#revoking-a-certificate)).
+
+step-ca writes `crl.idpURL` into the CRL (its Issuing Distribution Point), and the template in
+step 3 writes `$CRL_URL` into certificates. They must be exactly the same: a revocation checker
+ignores a CRL whose address differs from the certificate's, and then can't see revocations.
 
 With `crlPort`, the load balancer also listens on port 80, in plain HTTP: it isn't in
-`aws-load-balancer-ssl-ports`. Certificates point there for the CRL, at `http://$SCEP_HOST/crl`,
-because revocation checkers expect `http://` CRL addresses. Port 80 reaches the same listener, so
+`aws-load-balancer-ssl-ports`. That's where `$CRL_URL` points, because revocation checkers expect
+`http://` CRL addresses. Port 80 reaches the same listener, so
 it answers `/scep/...` too, but devices keep enrolling over HTTPS: their profile's SCEP URL is
 `https://` (step 7). The source ranges apply to both ports, and whoever checks revocation (VPN or
 Wi-Fi servers, for example) must be able to reach port 80.
@@ -211,7 +220,7 @@ cat > scep.tpl <<EOF
   "keyUsage": ["digitalSignature"],
 {{- end }}
   "extKeyUsage": ["serverAuth", "clientAuth"],
-  "crlDistributionPoints": ["http://$SCEP_HOST/crl"]
+  "crlDistributionPoints": ["$CRL_URL"]
 }
 EOF
 ```
@@ -392,13 +401,13 @@ curl -fsS "https://$SCEP_HOST/scep/intune?operation=GetCACaps"
 curl -fsS "https://$SCEP_HOST/scep/intune?operation=GetCACert" \
   | openssl pkcs7 -inform DER -print_certs -noout | grep subject
 curl -s -o /dev/null -w '%{http_code}\n' "https://$SCEP_HOST/admin/provisioners"
-curl -fsS "http://$SCEP_HOST/crl" | openssl crl -inform DER -noout -issuer -nextupdate
+curl -fsS "$CRL_URL" | openssl crl -inform DER -noout -issuer -nextupdate -ext issuingDistributionPoint
 ```
 
 The first lists the capabilities (`AES`, `SHA-256`, ...). The second shows the RA certificate,
 the intermediate and the root. The third prints `404`: the admin API isn't on this endpoint. The
-last shows the CRL, issued by the intermediate and valid for `crl.cacheDuration` (24 hours by
-default).
+last shows the CRL: issued by the intermediate, valid for `crl.cacheDuration` (24 hours by
+default), and with `$CRL_URL` as its Issuing Distribution Point.
 
 ## 7. Intune profiles
 

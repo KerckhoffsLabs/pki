@@ -103,6 +103,10 @@ scep:
 # expires.
 crl:
   enabled: false
+  # Required with enabled. The CRL's address, e.g. http://scep.example.com/crl, written into the CRL
+  # (Issuing Distribution Point). It must be exactly the address in the SCEP certificate template
+  # (crlDistributionPoints): checkers ignore a CRL whose address differs from the certificate's.
+  idpURL: ""
   # How long a published CRL is valid (its nextUpdate). Clients cache it up to that long.
   cacheDuration: 24h
 
