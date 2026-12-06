@@ -513,11 +513,14 @@ SSL_CERT_FILE=../root_ca.crt scepclient -server-url https://pki.kerckhoffslabs.l
 
 See what "Intune" received: the validation of both challenges, and the success notification with
 the thumbprint of `device.crt`. The mock is only reachable inside the cluster, so ask from a pod
-(`-k`: the pod doesn't have the local root):
+(`-k`: the pod doesn't have the local root), and read its output once it's done:
 
 ```bash
-kubectl run mock-requests --rm -i --quiet --restart=Never --image=curlimages/curl -- \
-  -sk https://intune-mock.$NAMESPACE.svc:8443/_mock/requests | jq -c '.[] | {kind, challenge, thumbprint}'
+kubectl run mock-requests --restart=Never --image=curlimages/curl -- \
+  -sk https://intune-mock.$NAMESPACE.svc:8443/_mock/requests
+kubectl wait pod/mock-requests --for=jsonpath='{.status.phase}'=Succeeded
+kubectl logs mock-requests | jq -c '.[] | {kind, challenge, thumbprint}'
+kubectl delete pod mock-requests
 ```
 
 ### 9. Revoke
@@ -601,6 +604,7 @@ keys in `floci_floci-data`, the cluster, the database and the registry in `floci
 | step-ca can't connect to the database: certificate verification fails | The `rds-ca-bundle` ConfigMap doesn't hold Floci's CA (step 6). |
 | Log: `password authentication failed` | The `step-ca-db` Secret doesn't hold the password of the database's `stepca` role. |
 | Log: `error creating first provisioner` / password prompt | `bootstrapAdmin.provisioner` is missing or isn't valid JSON. |
+| step-ca log: `http: TLS handshake error from ...: EOF` every few seconds | The load balancer's TCP health checks, which open a connection and close it. Harmless; production's load balancer does the same. |
 | Pod in `CrashLoopBackOff`, log: `error connecting to PostgreSQL database` | The database is down (`aws rds describe-db-instances`). step-ca keeps restarting and recovers on its own once it's back, though Kubernetes waits longer between retries the longer the outage lasts. |
 
 ## Cleanup
