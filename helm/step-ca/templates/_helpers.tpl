@@ -54,8 +54,8 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if and .Values.crl.enabled (not .Values.scep.enabled) }}
 {{- fail "crl.enabled needs scep.enabled: the CRL is published on the SCEP Service (docs/intune.md)" }}
 {{- end }}
-{{- if and .Values.crl.enabled (not .Values.crl.idpURL) }}
-{{- fail "crl.idpURL is required with crl.enabled: the CRL's address, the same as in the SCEP certificate template (docs/intune.md)" }}
+{{- if and .Values.crl.enabled (not (include "step-ca.crlURL" .)) }}
+{{- fail "crl.idpURL is required with crl.enabled, unless ingress.host gives it (http://<host>/crl): the CRL's address, the same as in the SCEP certificate template (docs/intune.md)" }}
 {{- end }}
 {{- if and (has .Values.db.sslMode (list "verify-ca" "verify-full")) (not .Values.db.sslRootCert.configMap) (not .Values.db.sslRootCert.systemRoots) }}
 {{- fail (printf "db.sslMode %s needs the CA that signed the database certificate: set db.sslRootCert.configMap (for RDS, the RDS CA bundle), or db.sslRootCert.systemRoots=true if it chains to a public CA" .Values.db.sslMode) }}
@@ -89,7 +89,18 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- $_ := set $config "insecureAddress" ":9080" }}
 {{- end }}
 {{- if .Values.crl.enabled }}
-{{- $_ := set $config "crl" (dict "enabled" true "generateOnRevoke" true "cacheDuration" .Values.crl.cacheDuration "idpURL" .Values.crl.idpURL) }}
+{{- $_ := set $config "crl" (dict "enabled" true "generateOnRevoke" true "cacheDuration" .Values.crl.cacheDuration "idpURL" (include "step-ca.crlURL" .)) }}
 {{- end }}
 {{- toPrettyJson $config }}
+{{- end }}
+
+{{/*
+The CRL's address: crl.idpURL, else http://<ingress.host>/crl when the Ingress publishes it.
+*/}}
+{{- define "step-ca.crlURL" -}}
+{{- if .Values.crl.idpURL }}
+{{- .Values.crl.idpURL }}
+{{- else if and .Values.ingress.enabled .Values.ingress.host }}
+{{- printf "http://%s/crl" .Values.ingress.host }}
+{{- end }}
 {{- end }}

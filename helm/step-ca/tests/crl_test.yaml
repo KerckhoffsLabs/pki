@@ -18,13 +18,13 @@ tests:
     asserts:
       - matchRegex: {path: 'data["ca.json"]', pattern: '"crl": \{\s*"cacheDuration": "24h",\s*"enabled": true,\s*"generateOnRevoke": true,\s*"idpURL": "http://scep.example.test/crl"\s*\}'}
 
-  - it: requires the CRL's address
+  - it: requires the CRL's address without a PKI hostname
     # Every template fails; helm stops at the first one it renders, the deployment.
     template: templates/deployment.yaml
     set: {crl.enabled: true, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
     asserts:
       - failedTemplate:
-          errorMessage: "crl.idpURL is required with crl.enabled: the CRL's address, the same as in the SCEP certificate template (docs/intune.md)"
+          errorMessage: "crl.idpURL is required with crl.enabled, unless ingress.host gives it (http://<host>/crl): the CRL's address, the same as in the SCEP certificate template (docs/intune.md)"
 
   - it: uses the given CRL lifetime
     template: templates/configmap-config.yaml
@@ -40,33 +40,17 @@ tests:
       - failedTemplate:
           errorMessage: "crl.enabled needs scep.enabled: the CRL is published on the SCEP Service (docs/intune.md)"
 
-  - it: adds no plain port to the SCEP Service by default
-    template: templates/service-scep.yaml
-    set: {scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+  - it: takes the CRL's address from the PKI hostname
+    template: templates/configmap-config.yaml
+    set: {crl.enabled: true, ingress.enabled: true, ingress.host: pki.example.test, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
     asserts:
-      - lengthEqual: {path: spec.ports, count: 1}
+      - matchRegex: {path: 'data["ca.json"]', pattern: '"idpURL": "http://pki.example.test/crl"'}
 
-  - it: adds a plain-HTTP port next to the TLS one, for the CRL
-    template: templates/service-scep.yaml
-    set:
-      scep.enabled: true
-      scep.raKey.existingSecret: scep-ra
-      scep.service.type: LoadBalancer
-      scep.service.port: 443
-      scep.service.crlPort: 80
+  - it: keeps an explicit CRL address over the hostname's
+    template: templates/configmap-config.yaml
+    set: {crl.enabled: true, crl.idpURL: "http://crl.example.test/crl", ingress.enabled: true, ingress.host: pki.example.test, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
     asserts:
-      - equal:
-          path: spec.ports
-          value:
-            - {name: http, port: 443, targetPort: http, protocol: TCP}
-            - {name: crl, port: 80, targetPort: http, protocol: TCP}
-
-  - it: rejects a CRL port equal to the SCEP port
-    template: templates/service-scep.yaml
-    set: {scep.enabled: true, scep.raKey.existingSecret: scep-ra, scep.service.crlPort: 80}
-    asserts:
-      - failedTemplate:
-          errorMessage: "scep.service.crlPort must differ from scep.service.port (80)"
+      - matchRegex: {path: 'data["ca.json"]', pattern: '"idpURL": "http://crl.example.test/crl"'}
 
   - it: rejects a CRL lifetime step-ca can't parse
     template: templates/configmap-config.yaml

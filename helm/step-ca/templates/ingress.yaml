@@ -1,0 +1,55 @@
+{{- if .Values.ingress.enabled }}
+{{- if not .Values.scep.enabled }}
+{{- fail "ingress.enabled needs scep.enabled: the Ingress routes to the SCEP Service (docs/intune.md)" }}
+{{- end }}
+{{- if not .Values.ingress.host }}
+{{- fail "ingress.host is required with ingress.enabled: the PKI's public hostname, e.g. pki.example.com (docs/intune.md)" }}
+{{- end }}
+{{- if hasKey .Values.ingress.annotations "alb.ingress.kubernetes.io/ssl-redirect" }}
+{{- fail "ingress.annotations: leave out alb.ingress.kubernetes.io/ssl-redirect, which would redirect the CRL's plain-HTTP port to HTTPS" }}
+{{- end }}
+{{- if eq .Values.scep.service.type "LoadBalancer" }}
+{{- fail "ingress.enabled needs scep.service.type ClusterIP or NodePort: the load balancer is the Ingress's" }}
+{{- end }}
+{{- if and (eq .Values.ingress.targetType "instance") (ne .Values.scep.service.type "NodePort") }}
+{{- fail "ingress.targetType instance needs scep.service.type NodePort" }}
+{{- end }}
+{{- $fullname := include "step-ca.fullname" . }}
+{{- /* One load balancer for both Ingresses; each Ingress's rules apply only to its own ports. */}}
+{{- $common := dict
+  "alb.ingress.kubernetes.io/group.name" $fullname
+  "alb.ingress.kubernetes.io/target-type" .Values.ingress.targetType
+  "alb.ingress.kubernetes.io/healthcheck-path" "/"
+  "alb.ingress.kubernetes.io/success-codes" "200-499"
+}}
+{{- $routes := list (dict "name" "scep" "ports" "[{\"HTTPS\":443}]" "path" "/scep" "pathType" "Prefix") }}
+{{- if .Values.crl.enabled }}
+{{- $routes = append $routes (dict "name" "crl" "ports" "[{\"HTTP\":80}]" "path" "/crl" "pathType" "Exact") }}
+{{- end }}
+{{- range $routes }}
+---
+# {{ if eq .name "scep" }}SCEP enrollment, over HTTPS only.{{ else }}The CRL, over plain HTTP only: CRL addresses are http://.{{ end }}
+# The health check only tests that step-ca answers: its SCEP listener has no /health.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullname }}-{{ .name }}
+  labels:
+    {{- include "step-ca.labels" $ | nindent 4 }}
+  annotations:
+    {{- toYaml (merge (dict "alb.ingress.kubernetes.io/listen-ports" .ports) $common $.Values.ingress.annotations) | nindent 4 }}
+spec:
+  ingressClassName: {{ $.Values.ingress.className }}
+  rules:
+    - host: {{ $.Values.ingress.host }}
+      http:
+        paths:
+          - path: {{ .path }}
+            pathType: {{ .pathType }}
+            backend:
+              service:
+                name: {{ $fullname }}-scep
+                port:
+                  name: http
+{{- end }}
+{{- end }}

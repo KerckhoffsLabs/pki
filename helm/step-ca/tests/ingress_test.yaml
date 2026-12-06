@@ -1,0 +1,112 @@
+suite: ingress
+templates:
+  - templates/ingress.yaml
+values:
+  - values/minimal.yaml
+set:
+  scep.enabled: true
+  scep.raKey.existingSecret: scep-ra
+  ingress.enabled: true
+  ingress.host: pki.example.test
+tests:
+  - it: is off by default
+    set: {ingress.enabled: false}
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: routes only /scep, over HTTPS, without the CRL
+    asserts:
+      - hasDocuments: {count: 1}
+      - isKind: {of: Ingress}
+      - equal: {path: metadata.name, value: RELEASE-NAME-step-ca-scep}
+      - equal: {path: spec.ingressClassName, value: alb}
+      - equal:
+          path: spec.rules
+          value:
+            - host: pki.example.test
+              http:
+                paths:
+                  - path: /scep
+                    pathType: Prefix
+                    backend: {service: {name: RELEASE-NAME-step-ca-scep, port: {name: http}}}
+      - equal: {path: 'metadata.annotations["alb.ingress.kubernetes.io/listen-ports"]', value: '[{"HTTPS":443}]'}
+      - equal: {path: 'metadata.annotations["alb.ingress.kubernetes.io/group.name"]', value: RELEASE-NAME-step-ca}
+      - equal: {path: 'metadata.annotations["alb.ingress.kubernetes.io/target-type"]', value: ip}
+      - equal: {path: 'metadata.annotations["alb.ingress.kubernetes.io/healthcheck-path"]', value: /}
+      - equal: {path: 'metadata.annotations["alb.ingress.kubernetes.io/success-codes"]', value: 200-499}
+
+  - it: adds /crl alone, over plain HTTP, on the same load balancer
+    set: {crl.enabled: true}
+    documentIndex: 1
+    asserts:
+      - equal: {path: metadata.name, value: RELEASE-NAME-step-ca-crl}
+      - equal:
+          path: spec.rules
+          value:
+            - host: pki.example.test
+              http:
+                paths:
+                  - path: /crl
+                    pathType: Exact
+                    backend: {service: {name: RELEASE-NAME-step-ca-scep, port: {name: http}}}
+      - equal: {path: 'metadata.annotations["alb.ingress.kubernetes.io/listen-ports"]', value: '[{"HTTP":80}]'}
+      - equal: {path: 'metadata.annotations["alb.ingress.kubernetes.io/group.name"]', value: RELEASE-NAME-step-ca}
+
+  - it: gives both Ingresses the given annotations, the chart's own winning
+    set:
+      crl.enabled: true
+      ingress.annotations:
+        alb.ingress.kubernetes.io/scheme: internet-facing
+        alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":8080}]'
+    asserts:
+      - equal: {path: 'metadata.annotations["alb.ingress.kubernetes.io/scheme"]', value: internet-facing}
+        documentIndex: 0
+      - equal: {path: 'metadata.annotations["alb.ingress.kubernetes.io/scheme"]', value: internet-facing}
+        documentIndex: 1
+      - equal: {path: 'metadata.annotations["alb.ingress.kubernetes.io/listen-ports"]', value: '[{"HTTPS":443}]'}
+        documentIndex: 0
+
+  - it: uses another ingress class
+    set: {ingress.className: internal-alb}
+    asserts:
+      - equal: {path: spec.ingressClassName, value: internal-alb}
+
+  - it: requires the hostname
+    set: {ingress.host: ""}
+    asserts:
+      - failedTemplate:
+          errorMessage: "ingress.host is required with ingress.enabled: the PKI's public hostname, e.g. pki.example.com (docs/intune.md)"
+
+  - it: needs SCEP, whose Service it routes to
+    set: {scep.enabled: false}
+    asserts:
+      - failedTemplate:
+          errorMessage: "ingress.enabled needs scep.enabled: the Ingress routes to the SCEP Service (docs/intune.md)"
+
+  - it: refuses ssl-redirect, which would redirect the CRL's port 80 to HTTPS
+    set:
+      ingress.annotations: {alb.ingress.kubernetes.io/ssl-redirect: "443"}
+    asserts:
+      - failedTemplate:
+          errorMessage: "ingress.annotations: leave out alb.ingress.kubernetes.io/ssl-redirect, which would redirect the CRL's plain-HTTP port to HTTPS"
+
+  - it: refuses a LoadBalancer SCEP Service next to the Ingress
+    set: {scep.service.type: LoadBalancer}
+    asserts:
+      - failedTemplate:
+          errorMessage: "ingress.enabled needs scep.service.type ClusterIP or NodePort: the load balancer is the Ingress's"
+
+  - it: targets the pods' IPs by default
+    asserts:
+      - equal: {path: 'metadata.annotations["alb.ingress.kubernetes.io/target-type"]', value: ip}
+
+  - it: targets the node through a NodePort, where the load balancer can't reach pods (Floci)
+    set: {ingress.targetType: instance, scep.service.type: NodePort}
+    asserts:
+      - equal: {path: 'metadata.annotations["alb.ingress.kubernetes.io/target-type"]', value: instance}
+
+  - it: needs a NodePort Service for instance targets
+    set: {ingress.targetType: instance}
+    asserts:
+      - failedTemplate:
+          errorMessage: "ingress.targetType instance needs scep.service.type NodePort"

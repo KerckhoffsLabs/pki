@@ -481,6 +481,83 @@ command prints the same one. The last checks the certificate the way a relying p
 the CRL, and fails with `certificate revoked`. Run before the revocation, it prints `device.crt:
 OK`: the CRL's address matches the certificate's, so the CRL applies to it.
 
+### 10. Through the PKI hostname (optional)
+
+In production, devices and revocation checkers reach step-ca through an Application Load Balancer
+on one PKI hostname ([intune.md](intune.md#2-turn-on-scep-the-crl-and-the-pki-hostname)). Floci
+emulates it too, with the real AWS Load Balancer Controller: `terraform/eks` already created the
+controller's role. Floci's load balancers reach the cluster's node rather than its pods, so here the
+SCEP Service is a NodePort and the load balancer targets the node (`targetType: instance`).
+
+Tag the subnets for load balancers and install the controller, as in production:
+
+```bash
+PKI_HOST=pki.kerckhoffslabs.test
+for subnet in $(echo "$TF_VAR_subnet_ids" | jq -r '.[]'); do
+  aws ec2 create-tags --resources $subnet --tags Key=kubernetes.io/role/elb,Value=1
+done
+VPC_ID=$(aws eks describe-cluster --name $CLUSTER --query cluster.resourcesVpcConfig.vpcId --output text)
+helm repo add eks https://aws.github.io/eks-charts
+helm install aws-load-balancer-controller eks/aws-load-balancer-controller -n kube-system \
+  --version 3.7.1 --set clusterName=$CLUSTER --set region=$AWS_REGION --set vpcId=$VPC_ID \
+  --set serviceAccount.name=aws-load-balancer-controller
+```
+
+Give the load balancer a certificate for the PKI hostname, from the local CA, in Floci's ACM:
+
+```bash
+cd ~/step-ca-local
+step certificate create $PKI_HOST pki.crt pki.key --profile leaf --san $PKI_HOST \
+  --ca intermediate_ca.crt --ca-kms "$KMS" --ca-key "$INT_KEY_URI" \
+  --kty RSA --size 2048 --not-after 2160h --no-password --insecure
+CERT_ARN=$(aws acm import-certificate --certificate fileb://pki.crt --private-key fileb://pki.key \
+  --certificate-chain fileb://intermediate_ca.crt --query CertificateArn --output text)
+cat > alb.yaml <<EOF
+scep:
+  service:
+    type: NodePort
+ingress:
+  enabled: true
+  host: $PKI_HOST
+  targetType: instance
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/certificate-arn: $CERT_ARN
+crl:
+  idpURL: ""
+EOF
+```
+
+`idpURL: ""` makes the CRL's address `http://$PKI_HOST/crl`. Point the SCEP certificates there
+too, and upgrade step-ca, from the repository root:
+
+```bash
+sed -i "s|http://step-ca-scep.$NAMESPACE.svc/crl|http://$PKI_HOST/crl|" ~/step-ca-local/scep.tpl
+(cd ~/step-ca-local && step ca provisioner update intune --x509-template scep.tpl)
+helm upgrade step-ca helm/step-ca --reset-then-reuse-values -f helm/step-ca/values-local.yaml \
+  -f ~/step-ca-local/alb.yaml
+kubectl rollout status deployment/step-ca
+kubectl get ingress
+```
+
+Both Ingresses show the same address, the load balancer's, within a minute. Floci gives it addresses
+of its own in the cluster's network, which its pods resolve, so check the routes from a pod. Each
+line prints a status code: `200` for SCEP over HTTPS and the CRL over HTTP, `404` for the rest
+(`-k`: the pod doesn't have the local root):
+
+```bash
+ALB=$(kubectl get ingress step-ca-scep -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+for url in "https://$PKI_HOST/scep/intune?operation=GetCACaps" "http://$PKI_HOST/crl" \
+  "http://$PKI_HOST/scep/intune?operation=GetCACaps" "https://$PKI_HOST/crl" \
+  "https://$PKI_HOST/admin/provisioners"; do
+  kubectl run alb-check --rm -i --quiet --restart=Never --image=curlimages/curl -- \
+    -sk --connect-to "::$ALB:" -o /dev/null -w "%{http_code} $url\n" "$url"
+done
+```
+
+Certificates issued from now on carry `http://$PKI_HOST/crl`, the address of the CRL that load
+balancer serves; enroll again (step 8) to get one.
+
 To clean up this part: `helm uninstall step-intune`, `kubectl delete -f docs/dev/intune-mock.yaml`,
 and delete the three Secrets.
 
@@ -548,6 +625,10 @@ keys in `floci_floci-data`, the cluster, the database and the registry in `floci
 ```bash
 helm uninstall step-ca
 ```
+
+With the load balancer of "Through the PKI hostname", wait for the controller to delete it
+(`aws elbv2 describe-load-balancers` lists none), then
+`helm uninstall aws-load-balancer-controller -n kube-system`.
 
 To remove everything, including the CA keys: destroy step-ca's AWS resources then the cluster,
 stop Floci and delete its volumes, then the working directory.

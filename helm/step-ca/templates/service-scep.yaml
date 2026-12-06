@@ -1,7 +1,4 @@
 {{- if .Values.scep.enabled }}
-{{- if and .Values.scep.service.crlPort (eq (int .Values.scep.service.crlPort) (int .Values.scep.service.port)) }}
-{{- fail (printf "scep.service.crlPort must differ from scep.service.port (%v)" .Values.scep.service.port) }}
-{{- end }}
 # Exposes only step-ca's plain-HTTP listener, which serves /scep/... and /crl and nothing else.
 # It's the only Service to publish to devices on the internet; the admin API stays on the main one.
 apiVersion: v1
@@ -29,12 +26,4 @@ spec:
       port: {{ .Values.scep.service.port }}
       targetPort: http
       protocol: TCP
-    {{- with .Values.scep.service.crlPort }}
-    # Plain HTTP, for the CRL URL in certificates: CRL clients expect http://. The listener behind
-    # it is the same, so it answers /scep/... too.
-    - name: crl
-      port: {{ . }}
-      targetPort: http
-      protocol: TCP
-    {{- end }}
 {{- end }}

@@ -31,8 +31,9 @@ account emulated by Floci; only the values differ.
   login need.
 - **For Microsoft Intune (optional)**, two more pieces, described in [intune.md](intune.md):
   - a second Service, `step-ca-scep`, publishing only step-ca's plain-HTTP listener, which serves
-    `/scep/...` and `/crl` and never the admin API. Devices enroll through it, from the internet if
-    needed, while the main Service stays internal;
+    `/scep/...` and `/crl` and never the admin API. An Application Load Balancer puts it on one
+    public PKI hostname, `/scep/...` over HTTPS and `/crl` over plain HTTP only. Devices enroll
+    through it, from the internet if needed, while the main Service stays internal;
   - the **scep-intune bridge** (`images/step-intune`, chart `helm/step-intune`), which step-ca calls
     over HTTPS to have Intune validate each enrollment.
 
@@ -106,6 +107,7 @@ Not covered (yet):
 | IAM and key policies | Enforced by Floci | Enforced by AWS |
 | Database | Floci's RDS (PostgreSQL), `verify-full` TLS with Floci's CA | RDS for PostgreSQL, `verify-full` TLS with AWS's RDS CAs |
 | Exposure | `kubectl port-forward` | Internal NLB (internet-facing optional) |
+| SCEP and CRL exposure (optional) | `kubectl port-forward`, or an ALB from the AWS Load Balancer Controller | ALB from the AWS Load Balancer Controller, on the PKI hostname |
 | Image | Built locally, pushed to Floci's ECR (`step-ca:dev`) | `ghcr.io/<owner>/<repo>/step-ca:<version>` |
 | Intune (optional) | Intune mock (`docs/dev/intune-mock.yaml`) | Entra ID and Intune |
 | SCEP RA key | Secret created with `kubectl` | Secrets Manager, synced by External Secrets |

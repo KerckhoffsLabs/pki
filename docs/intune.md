@@ -10,7 +10,8 @@ whole flow locally without Microsoft first, see
 > chart with mTLS, the bridge's certificate from cert-manager and step-issuer, renewed and reloaded
 > without a restart) has been run end to end on minikube with the Intune mock, and the local
 > walkthrough (everything but cert-manager and step-issuer) again on Floci's emulated EKS. Not run
-> yet: Secrets Manager and External Secrets, ACM and the NLB, the Entra app and the Intune profiles.
+> yet: Secrets Manager and External Secrets, ACM and the ALB on AWS (the ALB has run on Floci), the
+Entra app and the Intune profiles.
 > Expect to adjust details on the first run.
 
 ## How it works
@@ -18,10 +19,10 @@ whole flow locally without Microsoft first, see
 ```text
  Intune-managed device                       Kubernetes namespace
  (anywhere)            ┌───────────────────────────────────────────────────────────────────────┐
-      │ HTTPS          │                                                                       │
+      │ HTTPS /scep    │                                                                       │
       ▼                │                                                                       │
- SCEP load balancer ───┼─ HTTP ──▶ Service step-ca-scep ──▶ step-ca :9080 (only /scep and /crl) │
- (TLS with ACM)        │                                     │  RA key: mounted file           │
+ PKI load balancer ────┼─ HTTP ──▶ Service step-ca-scep ──▶ step-ca :9080 (only /scep and /crl) │
+ (ALB, TLS with ACM)   │                                     │  RA key: mounted file           │
                        │                                     │  webhooks (HTTPS)               │
                        │                                     ▼                                 │
                        │                           Service step-intune ──▶ bridge pods         │
@@ -64,12 +65,22 @@ KMS, and the [design rules](architecture.md#design-rules) make this exception ex
   or in the step-ca database: the provisioner only stores the file's path.
 
 **Devices reach a SCEP-only endpoint.** step-ca serves SCEP on a second, plain-HTTP listener that
-answers only `/scep/...` and `/crl` (the certificate revocation list), never the admin API. The chart publishes that listener on its
-own Service, `step-ca-scep`, so the main CA (and its admin API) stays internal even when devices
-enroll from the internet. A load balancer in front of it terminates TLS with a public certificate
-from ACM, so devices talk HTTPS.
+answers only `/scep/...` and `/crl` (the certificate revocation list), never the admin API. The
+chart publishes that listener on its own Service, `step-ca-scep`, so the main CA (and its admin
+API) stays internal even when devices enroll from the internet.
 
-**Exposure is chosen at deployment time**, through that Service's load balancer:
+**One public PKI hostname**, `$PKI_HOST` (e.g. `pki.example.com`), on an Application Load Balancer
+that the AWS Load Balancer Controller makes from two Ingresses of the chart:
+
+| Port | Protocol | Path | For |
+| --- | --- | --- | --- |
+| 443 | HTTPS, TLS ended by the ALB with an ACM certificate | `/scep/...` only | Devices enrolling |
+| 80 | Plain HTTP | `/crl` only | Revocation checkers (CRL addresses are `http://`) |
+
+Anything else, such as `/scep` over plain HTTP or `/crl` over HTTPS, gets the load balancer's 404:
+the ALB routes by path, which a network load balancer can't.
+
+**Exposure is chosen at deployment time**, through the load balancer's scheme:
 
 | Mode | Load balancer scheme | Devices that can enroll |
 | --- | --- | --- |
@@ -81,8 +92,12 @@ from ACM, so devices talk HTTPS.
 - step-ca running as in [production-aws.md](production-aws.md), with **RSA** root and intermediate
   keys, the shell variables from that guide (`AWS_REGION`, `ACCOUNT_ID`, `NAMESPACE`, `PKI`), and
   `INT_KEY_URI` from [pki-setup.md](pki-setup.md#2-create-the-kms-keys).
-- A public DNS name for SCEP, e.g. `scep.example.com`, and an **ACM certificate** for it in the
+- A DNS name for the PKI, e.g. `pki.example.com`, and an **ACM certificate** for it in the
   cluster's region.
+- The **AWS Load Balancer Controller** in the cluster
+  ([production-aws.md](production-aws.md#the-eks-cluster)), and subnets tagged for it:
+  `kubernetes.io/role/elb=1` on public subnets for an internet-facing load balancer,
+  `kubernetes.io/role/internal-elb=1` on private ones for an internal one.
 - In the cluster:
   - [External Secrets Operator](https://external-secrets.io/), with a `SecretStore` (or
     `ClusterSecretStore`) for AWS Secrets Manager in `$NAMESPACE`. You can also create the
@@ -99,14 +114,13 @@ from ACM, so devices talk HTTPS.
 Work in the PKI directory from pki-setup.md (`cd $PKI`) and set:
 
 ```bash
-SCEP_HOST=scep.example.com
-CRL_URL=http://$SCEP_HOST/crl
+PKI_HOST=pki.example.com
+CRL_URL=http://$PKI_HOST/crl
 KMS="awskms:region=$AWS_REGION"
 ```
 
-`CRL_URL` is the certificate revocation list's address. It goes into every certificate, so pick one
-you can keep for their whole lifetime. Another name than `$SCEP_HOST` works too, such as
-`http://crl.example.com/crl`, if it points to the SCEP load balancer in DNS (step 2).
+`CRL_URL` is the certificate revocation list's address. It goes into every certificate, so the
+hostname has to stay the same for their whole lifetime.
 
 ## 1. The RA certificate and key
 
@@ -169,40 +183,37 @@ The store's IAM role needs `secretsmanager:GetSecretValue` on that secret only.
 If this Secret is missing, step-ca still starts, but the SCEP provisioner fails to load and SCEP is
 unavailable until the Secret is back and step-ca restarts.
 
-## 2. Turn on SCEP in step-ca
+## 2. Turn on SCEP, the CRL and the PKI hostname
 
-Uncomment the `scep:` block in your step-ca values file (from
+Uncomment the `scep:`, `ingress:` and `crl:` blocks in your step-ca values file (from
 `helm/step-ca/values-production.example.yaml`) and set:
 
-- `service.beta.kubernetes.io/aws-load-balancer-ssl-cert`: the ACM certificate's ARN;
-- `service.beta.kubernetes.io/aws-load-balancer-scheme`: `internet-facing` or `internal` (see
-  the table above);
-- optionally `scep.service.loadBalancerSourceRanges`, to limit the client networks;
-- `scep.service.crlPort: 80`, `crl.enabled: true` and `crl.idpURL`: the value of `$CRL_URL`, for
-  the certificate revocation list ([Revoking a certificate](#revoking-a-certificate)).
+- `ingress.host`: `$PKI_HOST`;
+- `alb.ingress.kubernetes.io/certificate-arn`: the ACM certificate's ARN;
+- `alb.ingress.kubernetes.io/scheme`: `internet-facing` or `internal` (see the table above);
+- optionally `alb.ingress.kubernetes.io/inbound-cidrs`, to limit the client networks. It applies
+  to both ports: whoever checks revocation (VPN or Wi-Fi servers, for example) must be in it too.
 
-step-ca writes `crl.idpURL` into the CRL (its Issuing Distribution Point), and the template in
-step 3 writes `$CRL_URL` into certificates. They must be exactly the same: a revocation checker
-ignores a CRL whose address differs from the certificate's, and then can't see revocations.
+Never set `alb.ingress.kubernetes.io/ssl-redirect`: it would send the CRL's port 80 to HTTPS for
+every Ingress sharing the load balancer, and the chart refuses it.
 
-With `crlPort`, the load balancer also listens on port 80, in plain HTTP: it isn't in
-`aws-load-balancer-ssl-ports`. That's where `$CRL_URL` points, because revocation checkers expect
-`http://` CRL addresses. Port 80 reaches the same listener, so
-it answers `/scep/...` too, but devices keep enrolling over HTTPS: their profile's SCEP URL is
-`https://` (step 7). The source ranges apply to both ports, and whoever checks revocation (VPN or
-Wi-Fi servers, for example) must be able to reach port 80.
+The CRL's address is `http://$PKI_HOST/crl`, the value of `$CRL_URL`. step-ca writes it into the
+CRL (its Issuing Distribution Point), and the template in step 3 writes it into certificates. The
+two must be exactly the same: a revocation checker ignores a CRL whose address differs from the
+certificate's, and then can't see revocations. Set `crl.idpURL` only if you publish the CRL at
+another address.
 
 Then upgrade:
 
 ```bash
 helm upgrade step-ca helm/step-ca -n $NAMESPACE --reset-then-reuse-values -f my-values.yaml
 kubectl -n $NAMESPACE rollout status deployment/step-ca
-kubectl -n $NAMESPACE get service step-ca-scep \
-  -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
+kubectl -n $NAMESPACE get ingress step-ca-scep step-ca-crl
 ```
 
-Point `$SCEP_HOST` at that load balancer in DNS. The main `step-ca` Service doesn't change: keep
-it internal.
+Both Ingresses show the same address, that of the one load balancer, after a minute or two. Point
+`$PKI_HOST` at it in DNS (a CNAME, or a Route 53 alias). The main `step-ca` Service doesn't change:
+keep it internal.
 
 ## 3. SCEP provisioner and webhooks
 
@@ -397,16 +408,20 @@ kubectl -n $NAMESPACE rollout status deployment/step-ca
 Check the public endpoint:
 
 ```bash
-curl -fsS "https://$SCEP_HOST/scep/intune?operation=GetCACaps"
-curl -fsS "https://$SCEP_HOST/scep/intune?operation=GetCACert" \
+curl -fsS "https://$PKI_HOST/scep/intune?operation=GetCACaps"
+curl -fsS "https://$PKI_HOST/scep/intune?operation=GetCACert" \
   | openssl pkcs7 -inform DER -print_certs -noout | grep subject
-curl -s -o /dev/null -w '%{http_code}\n' "https://$SCEP_HOST/admin/provisioners"
-curl -fsS "$CRL_URL" | openssl crl -inform DER -noout -issuer -nextupdate -ext issuingDistributionPoint
+curl -s -o /dev/null -w '%{http_code}\n' "https://$PKI_HOST/admin/provisioners"
+curl -s -o /dev/null -w '%{http_code}\n' "http://$PKI_HOST/scep/intune?operation=GetCACaps"
+curl -s -o /dev/null -w '%{http_code}\n' "https://$PKI_HOST/crl"
+curl -fsS "$CRL_URL" | openssl crl -inform DER -noout -text \
+  | grep -E -A2 'Issuer:|Next Update|Issuing Distribution Point'
 ```
 
 The first lists the capabilities (`AES`, `SHA-256`, ...). The second shows the RA certificate,
-the intermediate and the root. The third prints `404`: the admin API isn't on this endpoint. The
-last shows the CRL: issued by the intermediate, valid for `crl.cacheDuration` (24 hours by
+the intermediate and the root. The next three print `404`: the admin API isn't on this
+endpoint, SCEP isn't served over plain HTTP, and the CRL isn't served over HTTPS. The last shows
+the CRL: issued by the intermediate, valid for `crl.cacheDuration` (24 hours by
 default), and with `$CRL_URL` as its Issuing Distribution Point.
 
 ## 7. Intune profiles
@@ -433,7 +448,7 @@ In the Intune admin center, create for **Windows 10 and later**, and assign to t
    | Hash algorithm | SHA-2 |
    | Root certificate | the root's Trusted certificate profile |
    | Extended key usage | e.g. Client Authentication |
-   | SCEP server URLs | `https://scep.example.com/scep/intune` |
+   | SCEP server URLs | `https://pki.example.com/scep/intune` |
 
 There's no challenge to configure: Intune puts a fresh one in each request. Field-by-field details
 and the reasons behind them are in scep-intune's

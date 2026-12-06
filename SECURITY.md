@@ -7,7 +7,8 @@ In scope:
 - the Helm charts (`helm/step-ca`, `helm/step-intune`), when they render something less safe than
   the documentation says, for example:
   - step-ca's admin API, `/provisioners` or anything other than `/scep/...` and `/crl` reachable
-    through the SCEP Service;
+    through the SCEP Service, or, through the PKI load balancer, anything other than `/scep/...`
+    over HTTPS and `/crl` over HTTP;
   - the SCEP RA key, the database password or the bridge's secrets mounted, exposed or readable
     beyond what each pod needs;
   - a pod running as root, with a writable root filesystem, extra capabilities or a Kubernetes API

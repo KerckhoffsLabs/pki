@@ -13,5 +13,9 @@ Create the SCEP provisioner with the mounted RA key:
   --scep-decrypter-key-uri "softkms:path=/etc/step-ca/scep/{{ .Values.scep.raKey.key }}"
 then restart step-ca, which registers /scep/<provisioner> only at startup:
   kubectl -n {{ .Release.Namespace }} rollout restart deployment/{{ include "step-ca.fullname" . }}
+{{- if .Values.ingress.enabled }}
+Public endpoint, once the load balancer is up and {{ .Values.ingress.host }} points to it:
+  https://{{ .Values.ingress.host }}/scep/<provisioner>{{ if .Values.crl.enabled }}, and the CRL at http://{{ .Values.ingress.host }}/crl{{ end }}
+{{- end }}
 See docs/intune.md.
 {{- end }}

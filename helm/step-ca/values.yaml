@@ -93,17 +93,30 @@ scep:
     annotations: {}
     # Optional, LoadBalancer only. Client networks allowed to reach it, e.g. [203.0.113.0/24].
     loadBalancerSourceRanges: []
-    # Optional. A second, plain-HTTP port on the Service, e.g. 80, when the load balancer terminates
-    # TLS on `port`: the CRL's URL in certificates is http://. It answers /scep/... too (same
-    # listener); devices keep enrolling over HTTPS. 0: none.
-    crlPort: 0
+
+# The PKI's public endpoint (docs/intune.md): one hostname on an Application Load Balancer, made by
+# the AWS Load Balancer Controller from two Ingresses sharing it. /scep/... over HTTPS on 443 and,
+# with crl.enabled, /crl over plain HTTP on 80 (CRL addresses are http://); anything else gets the
+# load balancer's 404. Needs scep.enabled.
+ingress:
+  enabled: false
+  # Required with enabled. The PKI's public hostname, e.g. pki.example.com.
+  host: ""
+  className: alb
+  # ip: the load balancer sends to the pods. instance: to the node, through the SCEP Service's
+  # NodePort (needs scep.service.type NodePort), where it can't reach pods, as on Floci.
+  targetType: ip
+  # Added to both Ingresses: the ACM certificate, scheme, TLS policy, source ranges... Never
+  # alb.ingress.kubernetes.io/ssl-redirect: it would redirect the CRL's port 80 to HTTPS.
+  annotations: {}
 
 # Certificate revocation list (docs/intune.md). Off by default. Needs scep.enabled: the CRL is
 # served at /crl on the SCEP Service. step-ca regenerates it on every revocation and before it
 # expires.
 crl:
   enabled: false
-  # Required with enabled. The CRL's address, e.g. http://scep.example.com/crl, written into the CRL
+  # Required with enabled, unless ingress.host gives it: http://<ingress.host>/crl. The CRL's
+  # address, e.g. http://pki.example.com/crl, written into the CRL
   # (Issuing Distribution Point). It must be exactly the address in the SCEP certificate template
   # (crlDistributionPoints): checkers ignore a CRL whose address differs from the certificate's.
   idpURL: ""

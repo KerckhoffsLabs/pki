@@ -31,6 +31,9 @@ services:
       # Give each RDS instance its own address and its RDS name (*.rds.amazonaws.com) on port 5432,
       # reachable from the cluster's pods, instead of a port on Floci's address.
       FLOCI_SERVICES_RDS_ENDPOINTS_IN_VPC: "true"
+      # Give each load balancer addresses of its own in its VPC, as on AWS, reachable from the
+      # cluster's pods, instead of ports on Floci's address (where 443 is Floci's own).
+      FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC: "true"
 
 volumes:
   floci-data:

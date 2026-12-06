@@ -58,27 +58,24 @@ service:
 #   enabled: true
 #   raKey:
 #     existingSecret: step-ca-scep-ra   # synced from AWS Secrets Manager
-#   service:
-#     type: LoadBalancer
-#     # The NLB terminates TLS with an ACM certificate and forwards plain HTTP to step-ca's SCEP
-#     # listener, which serves only /scep and /crl: the admin API isn't reachable through it.
-#     port: 443
-#     # Plain HTTP for the CRL (http://<scep-host>/crl in certificates); devices still enroll on 443.
-#     crlPort: 80
-#     annotations:
-#       service.beta.kubernetes.io/aws-load-balancer-type: external
-#       service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
-#       # internet-facing for devices anywhere; internal for devices on the network or VPN.
-#       service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
-#       service.beta.kubernetes.io/aws-load-balancer-ssl-cert: arn:aws:acm:eu-west-1:123456789012:certificate/...
-#       service.beta.kubernetes.io/aws-load-balancer-ssl-ports: "443"
-#       service.beta.kubernetes.io/aws-load-balancer-ssl-negotiation-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
 #
-# # The certificate revocation list, served at /crl on the SCEP Service (docs/intune.md).
+# # The PKI's public hostname, on an Application Load Balancer: https://pki.example.com/scep/...
+# # for devices, http://pki.example.com/crl for revocation checkers, and nothing else. The SCEP
+# # listener behind it never serves the admin API.
+# ingress:
+#   enabled: true
+#   host: pki.example.com
+#   annotations:
+#     # internet-facing for devices anywhere; internal for devices on the network or VPN.
+#     alb.ingress.kubernetes.io/scheme: internet-facing
+#     alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:eu-west-1:123456789012:certificate/...
+#     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+#     # Optional: the client networks allowed, on both ports.
+#     # alb.ingress.kubernetes.io/inbound-cidrs: 203.0.113.0/24
+#
+# # The certificate revocation list, at http://<ingress.host>/crl (docs/intune.md).
 # crl:
 #   enabled: true
-#   # The address in the SCEP certificate template (crlDistributionPoints), exactly.
-#   idpURL: http://scep.example.com/crl
 
 resources:
   requests:
