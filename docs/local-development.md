@@ -155,7 +155,8 @@ Floci's load balancers reach the cluster's node, not its pods: the local values 
 
 This is step 2 of [pki-setup.md](pki-setup.md), done here: `terraform/step-ca` creates the CA's KMS
 keys (`RSA_2048`, for the Intune walkthrough, in `terraform/step-ca/local.tfvars`), step-ca's IAM
-role and Pod Identity association, and its RDS instance. The root key is enabled for the ceremony.
+role and Pod Identity association, its RDS instance, and the secret for the Intune walkthrough's RA
+key (`scep_enabled`), still empty. The root key is enabled for the ceremony.
 
 ```bash
 cd ~/step-ca-local
@@ -286,7 +287,7 @@ the scep-intune bridge (`helm/step-intune`), and the **Intune mock** (`docs/dev/
 standing in for Entra ID and Intune. A SCEP client (`scepclient`, pinned in `mise.toml`) plays the
 device, from your machine, through the PKI hostname `pki.kerckhoffslabs.local`. It's the
 production setup from [intune.md](intune.md), except for the mock, the certificates issued by hand
-and the Secrets created with `kubectl`.
+and the bridge's Secrets created with `kubectl`.
 
 **The CA keys must be RSA** (Windows and Intune require it). If you created the PKI with the
 ECDSA defaults, start over with RSA: follow [Cleanup](#cleanup) to remove everything, then redo
@@ -356,16 +357,33 @@ CERT_ARN=$(aws acm import-certificate --certificate fileb://pki.crt --private-ke
 
 ### 3. Turn on SCEP in step-ca
 
-Put the RA key and the TLS certificates in Secrets:
+Install the Secrets Store CSI Driver and its AWS provider, which mount the RA key into step-ca, as
+in production ([intune.md](intune.md#before-you-start)). Locally, point the provider at Floci: Floci
+gives its address only to pods with a Pod Identity association, and the provider's own pod has
+none, so without it the provider would ask AWS for the key:
 
 ```bash
-kubectl create secret generic step-ca-scep-ra --from-file=ra.key=ra.key
+helm repo add aws-secrets-manager https://aws.github.io/secrets-store-csi-driver-provider-aws
+helm install secrets-provider-aws aws-secrets-manager/secrets-store-csi-driver-provider-aws \
+  -n kube-system --version 3.2.0
+FLOCI_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "floci_default").IPAddress}}' floci)
+kubectl -n kube-system set env daemonset/secrets-provider-aws-secrets-store-csi-driver-provider-aws \
+  AWS_ENDPOINT_URL=http://$FLOCI_IP:4566
+kubectl -n kube-system rollout status daemonset/secrets-provider-aws-secrets-store-csi-driver-provider-aws
+```
+
+Store the RA key in the secret `terraform/step-ca` created (`scep_enabled` in `local.tfvars`), and
+the bridge's and the mock's certificates in Secrets, from `~/step-ca-local`:
+
+```bash
+aws secretsmanager put-secret-value --secret-id step-ca/scep-ra-key --secret-string file://ra.key
 kubectl create secret tls step-intune-tls --cert=step-intune.crt --key=step-intune.key
 kubectl create secret tls intune-mock-tls --cert=intune-mock.crt --key=intune-mock.key
 ```
 
 From the repository root, turn SCEP on: in `helm/step-ca/values-local.yaml`, uncomment the three
-`enabled: true` lines, under `scep:`, `ingress:` and `crl:`. They publish SCEP over HTTPS and the
+`enabled: true` lines, under `scep:`, `ingress:` and `crl:`. step-ca then mounts the RA key from
+Floci's Secrets Manager, with its own role. They publish SCEP over HTTPS and the
 certificate revocation list over HTTP on `pki.kerckhoffslabs.local`, through an Application Load
 Balancer, as in production ([intune.md](intune.md#2-turn-on-scep-the-crl-and-the-pki-hostname)).
 The CRL's address, `idpURL`, comes from that hostname: `http://pki.kerckhoffslabs.local/crl`.
@@ -544,7 +562,7 @@ the CRL, and fails with `certificate revoked`. Run before the revocation, it pri
 OK`: the CRL's address matches the certificate's, so the CRL applies to it.
 
 To clean up this part: `helm uninstall step-intune`, `kubectl delete -f docs/dev/intune-mock.yaml`,
-and delete the three Secrets.
+and delete the two Secrets.
 
 ## Connect to the database
 
@@ -604,6 +622,7 @@ keys in `floci_floci-data`, the cluster, the database and the registry in `floci
 | step-ca can't connect to the database: certificate verification fails | The `rds-ca-bundle` ConfigMap doesn't hold Floci's CA (step 6). |
 | Log: `password authentication failed` | The `step-ca-db` Secret doesn't hold the password of the database's `stepca` role. |
 | Log: `error creating first provisioner` / password prompt | `bootstrapAdmin.provisioner` is missing or isn't valid JSON. |
+| `kubectl get service step-ca` stays `<pending>`, but `aws elbv2 describe-load-balancers` lists its load balancer as `active` | The controller created it but didn't record its name on the Service (seen once on Floci). Have it reconcile again: `kubectl annotate service step-ca reconcile=$(date +%s) --overwrite`. |
 | step-ca log: `http: TLS handshake error from ...: EOF` every few seconds | The load balancer's TCP health checks, which open a connection and close it. Harmless; production's load balancer does the same. |
 | Pod in `CrashLoopBackOff`, log: `error connecting to PostgreSQL database` | The database is down (`aws rds describe-db-instances`). step-ca keeps restarting and recovers on its own once it's back, though Kubernetes waits longer between retries the longer the outage lasts. |
 

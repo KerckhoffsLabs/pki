@@ -42,3 +42,8 @@ output "db_stepca_secret_arn" {
   description = "Secrets Manager secret holding the stepca role's password (a plain string)."
   value       = aws_secretsmanager_secret.stepca.arn
 }
+
+output "scep_ra_secret_arn" {
+  description = "Secrets Manager secret for the SCEP RA key (step-ca/scep-ra-key). null without scep_enabled."
+  value       = one(aws_secretsmanager_secret.scep_ra[*].arn)
+}

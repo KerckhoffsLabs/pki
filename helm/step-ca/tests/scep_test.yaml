@@ -1,6 +1,7 @@
 suite: scep
 templates:
   - templates/deployment.yaml
+  - templates/secretproviderclass.yaml
   - templates/service-scep.yaml
   - templates/configmap-config.yaml
   - templates/configmap-certs.yaml
@@ -23,25 +24,27 @@ tests:
           path: spec.template.spec.volumes
           content: {name: scep-ra-key}
           any: true
+      - template: templates/secretproviderclass.yaml
+        hasDocuments: {count: 0}
 
-  - it: requires the RA key Secret
-    # Every template fails; helm stops at the first one it renders, the deployment.
-    template: templates/deployment.yaml
-    set: {scep.enabled: true}
+  - it: requires the RA key's secret
+    # Every template fails; helm stops at the first one it renders, the SecretProviderClass.
+    template: templates/secretproviderclass.yaml
+    set: {scep.enabled: true, scep.raKey.secretsManager.secret: ""}
     asserts:
       - failedTemplate:
-          errorMessage: "scep.raKey.existingSecret is required with scep.enabled: the Secret holding the SCEP RA key (docs/intune.md)"
+          errorMessage: "scep.raKey.secretsManager.secret is required with scep.enabled: the Secrets Manager secret holding the SCEP RA key (docs/intune.md)"
 
   - it: turns on the HTTP listener, which serves only SCEP and CRL
     template: templates/configmap-config.yaml
-    set: {scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    set: {scep.enabled: true}
     asserts:
       - matchRegex: {path: 'data["ca.json"]', pattern: '"insecureAddress": ":9080"'}
       - matchRegex: {path: 'data["ca.json"]', pattern: '"address": ":9000"'}
 
   - it: adds the http port and mounts only the RA key, read-only
     template: templates/deployment.yaml
-    set: {scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    set: {scep.enabled: true}
     asserts:
       - contains:
           path: spec.template.spec.containers[0].ports
@@ -53,28 +56,65 @@ tests:
           path: spec.template.spec.volumes
           content:
             name: scep-ra-key
-            secret:
-              secretName: scep-ra
-              optional: true
-              defaultMode: 0440
-              items: [{key: ra.key, path: ra.key}]
-      - equal: {path: spec.template.spec.securityContext.fsGroup, value: 65532}
+            csi:
+              driver: secrets-store.csi.k8s.io
+              readOnly: true
+              volumeAttributes: {secretProviderClass: RELEASE-NAME-step-ca-scep-ra}
       # Probes stay on the HTTPS port: the HTTP listener has no /health.
       - equal: {path: 'spec.template.spec.containers[0].readinessProbe.httpGet.port', value: https}
 
-  - it: uses another key name in the Secret
-    template: templates/deployment.yaml
-    set: {scep.enabled: true, scep.raKey.existingSecret: scep-ra, scep.raKey.key: intune-ra.pem}
+  - it: reads the RA key from Secrets Manager with step-ca's own role, into memory only
+    template: templates/secretproviderclass.yaml
+    set: {scep.enabled: true}
     asserts:
-      - contains:
-          path: spec.template.spec.volumes
-          content:
-            name: scep-ra-key
-            secret: {secretName: scep-ra, optional: true, defaultMode: 0440, items: [{key: intune-ra.pem, path: intune-ra.pem}]}
+      - isKind: {of: SecretProviderClass}
+      - equal: {path: apiVersion, value: secrets-store.csi.x-k8s.io/v1}
+      - equal: {path: metadata.name, value: RELEASE-NAME-step-ca-scep-ra}
+      - equal: {path: spec.provider, value: aws}
+      - equal: {path: spec.parameters.region, value: eu-west-1}
+      - equal: {path: spec.parameters.usePodIdentity, value: "true"}
+      # Never synced into a Kubernetes Secret.
+      - notExists: {path: spec.secretObjects}
+      - equal:
+          path: spec.parameters.objects
+          value: |
+            - objectName: "step-ca/scep-ra-key"
+              objectType: secretsmanager
+              objectAlias: "ra.key"
+              filePermission: "0644"
+
+  - it: takes another secret, by name or ARN, and another file name
+    template: templates/secretproviderclass.yaml
+    set:
+      scep.enabled: true
+      scep.raKey.secretsManager.secret: arn:aws:secretsmanager:eu-west-1:111111111111:secret:intune-ra-AbCdEf
+      scep.raKey.key: intune-ra.pem
+    asserts:
+      - equal:
+          path: spec.parameters.objects
+          value: |
+            - objectName: "arn:aws:secretsmanager:eu-west-1:111111111111:secret:intune-ra-AbCdEf"
+              objectType: secretsmanager
+              objectAlias: "intune-ra.pem"
+              filePermission: "0644"
+
+  - it: reads the RA key with IRSA when the ServiceAccount carries a role
+    template: templates/secretproviderclass.yaml
+    set:
+      scep.enabled: true
+      serviceAccount.annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::111111111111:role/step-ca"}
+    asserts:
+      - equal: {path: spec.parameters.usePodIdentity, value: "false"}
+
+  - it: restarts step-ca when the RA key's secret changes
+    template: templates/deployment.yaml
+    set: {scep.enabled: true}
+    asserts:
+      - exists: {path: 'spec.template.metadata.annotations["checksum/scep-ra"]'}
 
   - it: exposes only the HTTP listener on its own Service
     template: templates/service-scep.yaml
-    set: {scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    set: {scep.enabled: true}
     asserts:
       - equal: {path: metadata.name, value: RELEASE-NAME-step-ca-scep}
       - equal: {path: spec.type, value: ClusterIP}
@@ -88,7 +128,6 @@ tests:
     template: templates/service-scep.yaml
     set:
       scep.enabled: true
-      scep.raKey.existingSecret: scep-ra
       scep.service.type: LoadBalancer
       scep.service.port: 443
       scep.service.annotations: {service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing}
@@ -103,13 +142,12 @@ tests:
     template: templates/service-scep.yaml
     set:
       scep.enabled: true
-      scep.raKey.existingSecret: scep-ra
       scep.service.loadBalancerSourceRanges: [203.0.113.0/24]
     asserts:
       - notExists: {path: spec.loadBalancerSourceRanges}
 
   - it: rejects an RA key name that isn't a plain file name
     template: templates/deployment.yaml
-    set: {scep.enabled: true, scep.raKey.existingSecret: scep-ra, scep.raKey.key: ../ra.key}
+    set: {scep.enabled: true, scep.raKey.key: ../ra.key}
     asserts:
       - failedTemplate: {}

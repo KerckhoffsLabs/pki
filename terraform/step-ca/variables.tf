@@ -62,6 +62,12 @@ variable "intermediate_replica_key_arns" {
   default     = []
 }
 
+variable "scep_enabled" {
+  description = "SCEP for Microsoft Intune (docs/intune.md): create the Secrets Manager secret for the SCEP RA key, step-ca/scep-ra-key, and let the step-ca role read it. The key itself is stored with the AWS CLI, never through Terraform."
+  type        = bool
+  default     = false
+}
+
 variable "db_engine_version" {
   description = "PostgreSQL version of the RDS instance."
   type        = string

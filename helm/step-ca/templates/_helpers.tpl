@@ -60,8 +60,8 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if and (has .Values.db.sslMode (list "verify-ca" "verify-full")) (not .Values.db.sslRootCert.configMap) (not .Values.db.sslRootCert.systemRoots) }}
 {{- fail (printf "db.sslMode %s needs the CA that signed the database certificate: set db.sslRootCert.configMap (for RDS, the RDS CA bundle), or db.sslRootCert.systemRoots=true if it chains to a public CA" .Values.db.sslMode) }}
 {{- end }}
-{{- if and .Values.scep.enabled (not .Values.scep.raKey.existingSecret) }}
-{{- fail "scep.raKey.existingSecret is required with scep.enabled: the Secret holding the SCEP RA key (docs/intune.md)" }}
+{{- if and .Values.scep.enabled (not .Values.scep.raKey.secretsManager.secret) }}
+{{- fail "scep.raKey.secretsManager.secret is required with scep.enabled: the Secrets Manager secret holding the SCEP RA key (docs/intune.md)" }}
 {{- end }}
 {{- if not .Values.certificates.existingConfigMap }}
 {{- if not .Values.certificates.root }}

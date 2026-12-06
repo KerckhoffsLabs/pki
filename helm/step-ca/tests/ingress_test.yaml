@@ -5,7 +5,6 @@ values:
   - values/minimal.yaml
 set:
   scep.enabled: true
-  scep.raKey.existingSecret: scep-ra
   ingress.enabled: true
   ingress.host: pki.example.test
 tests:

@@ -63,7 +63,10 @@
         "raKey": {
           "type": "object",
           "properties": {
-            "existingSecret": {"type": "string"},
+            "secretsManager": {
+              "type": "object",
+              "properties": {"secret": {"type": "string", "pattern": "^[A-Za-z0-9/_+=.@:-]*$"}}
+            },
             "key": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"}
           }
         },

@@ -233,3 +233,45 @@ run "stepca_password_write_only" {
     error_message = "The stepca password must only be written through secret_string_wo."
   }
 }
+
+run "no_scep_secret_by_default" {
+  command = apply
+
+  assert {
+    condition     = length(aws_secretsmanager_secret.scep_ra) == 0 && length(aws_iam_role_policy.step_ca_scep_ra) == 0
+    error_message = "Without scep_enabled, there must be no RA key secret and no permission to read one."
+  }
+  assert {
+    condition     = output.scep_ra_secret_arn == null
+    error_message = "Without scep_enabled, scep_ra_secret_arn must be null."
+  }
+}
+
+run "scep_ra_secret_readable_by_step_ca_only" {
+  command = apply
+
+  variables {
+    scep_enabled = true
+  }
+
+  assert {
+    condition     = aws_secretsmanager_secret.scep_ra[0].name == "step-ca/scep-ra-key"
+    error_message = "The RA key secret must be step-ca/scep-ra-key, the chart's default."
+  }
+  assert {
+    condition = jsondecode(aws_iam_role_policy.step_ca_scep_ra[0].policy).Statement == [{
+      Effect   = "Allow"
+      Action   = "secretsmanager:GetSecretValue"
+      Resource = aws_secretsmanager_secret.scep_ra[0].arn
+    }]
+    error_message = "The step-ca role may only read the RA key secret."
+  }
+  assert {
+    condition     = aws_iam_role_policy.step_ca_scep_ra[0].role == aws_iam_role.step_ca.id
+    error_message = "The permission must be the step-ca role's."
+  }
+  assert {
+    condition     = output.scep_ra_secret_arn == aws_secretsmanager_secret.scep_ra[0].arn
+    error_message = "scep_ra_secret_arn must name the RA key secret."
+  }
+}

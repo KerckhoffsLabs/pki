@@ -79,11 +79,15 @@ scep:
   # Turns on step-ca's plain-HTTP listener, which serves only /scep/... and /crl, never the admin
   # API, and a second Service exposing only that listener. Devices enroll through that Service.
   enabled: false
-  # The SCEP RA key: an existing Secret holding the RSA private key (PEM, unencrypted), mounted
-  # read-only at /etc/step-ca/scep/<key>. The SCEP provisioner refers to it as
-  # softkms:path=/etc/step-ca/scep/<key>. Required when scep.enabled is true.
+  # The SCEP RA key: the RSA private key (PEM, unencrypted) in an AWS Secrets Manager secret, in
+  # kms.region. The Secrets Store CSI Driver and its AWS provider (docs/intune.md) read it with
+  # step-ca's own role (EKS Pod Identity) and mount it read-only, in memory, at
+  # /etc/step-ca/scep/<key>; no Kubernetes Secret holds it. The SCEP provisioner refers to it as
+  # softkms:path=/etc/step-ca/scep/<key>. step-ca doesn't start until the secret can be read.
   raKey:
-    existingSecret: ""
+    secretsManager:
+      # Name or ARN of the secret. terraform/step-ca creates step-ca/scep-ra-key with scep_enabled.
+      secret: step-ca/scep-ra-key
     key: ra.key
   service:
     type: ClusterIP

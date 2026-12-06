@@ -11,6 +11,8 @@ create_root_key = true
 root_key_enabled = false
 # Disaster recovery: ARNs of replicas of the intermediate key (production-aws.md).
 intermediate_replica_key_arns = []
+# SCEP for Microsoft Intune (docs/intune.md): the RA key's secret and step-ca's permission to read it.
+scep_enabled = false
 
 db_instance_class        = "db.t4g.small"
 db_multi_az              = true
