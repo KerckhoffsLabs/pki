@@ -56,8 +56,10 @@ service:
 # SCEP for Microsoft Intune (docs/intune.md). Leave it out if you don't use Intune.
 # scep:
 #   enabled: true
+#   # The RA key, mounted from AWS Secrets Manager by the Secrets Store CSI Driver (docs/intune.md).
 #   raKey:
-#     existingSecret: step-ca-scep-ra   # synced from AWS Secrets Manager
+#     secretsManager:
+#       secret: step-ca/scep-ra-key
 #
 # # The PKI's public hostname, on an Application Load Balancer: https://pki.example.com/scep/...
 # # for devices, http://pki.example.com/crl for revocation checkers, and nothing else. The SCEP

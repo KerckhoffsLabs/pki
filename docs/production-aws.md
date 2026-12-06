@@ -112,14 +112,16 @@ and the output files at hand.
 - **Trust policy**: EKS Pod Identity (`pods.eks.amazonaws.com`) may hand it to pods.
 - **Permissions**: `kms:Sign` and `kms:GetPublicKey` on the intermediate key only (and its
   disaster-recovery replicas, below). They take effect because the key policies in step 3 keep
-  AWS's default statement that lets IAM policies grant access to the key.
+  AWS's default statement that lets IAM policies grant access to the key. With `scep_enabled`,
+  also `secretsmanager:GetSecretValue` on the SCEP RA key's secret ([intune.md](intune.md)).
 - **Pod Identity association**: the role goes to the ServiceAccount `step-ca` in `$NAMESPACE`
   (`service_account` and `namespace` in the variables). The chart names the ServiceAccount after
   the Helm release, and this guide installs the release as `step-ca`: change `service_account` if
   yours differs.
 
 To use IRSA instead, give the role an OIDC trust policy and set
-`serviceAccount.annotations."eks.amazonaws.com/role-arn"` in your values.
+`serviceAccount.annotations."eks.amazonaws.com/role-arn"` in your values. The SCEP RA key's mount
+([intune.md](intune.md)) then uses IRSA too.
 
 ## 3. Key policies
 

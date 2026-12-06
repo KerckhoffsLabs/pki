@@ -15,6 +15,10 @@ spec:
         {{- include "step-ca.selectorLabels" . | nindent 8 }}
       annotations:
         checksum/config: {{ printf "%s%s" (include (print $.Template.BasePath "/configmap-config.yaml") .) (include (print $.Template.BasePath "/configmap-certs.yaml") .) | sha256sum }}
+        {{- if .Values.scep.enabled }}
+        # The CSI driver reads the RA key only when the pod starts.
+        checksum/scep-ra: {{ include (print $.Template.BasePath "/secretproviderclass.yaml") . | sha256sum }}
+        {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -120,16 +124,14 @@ spec:
             name: {{ . }}
         {{- end }}
         {{- if .Values.scep.enabled }}
-        # Only the RA key, readable by step-ca's group (fsGroup) and nobody else. Optional, so a
-        # missing Secret disables SCEP (the provisioner fails to load) instead of the whole CA.
+        # Only the RA key, fetched from Secrets Manager into memory when the pod starts. A CSI
+        # volume can't be optional: without the secret, the pod doesn't start.
         - name: scep-ra-key
-          secret:
-            secretName: {{ .Values.scep.raKey.existingSecret }}
-            optional: true
-            defaultMode: 0440
-            items:
-              - key: {{ .Values.scep.raKey.key }}
-                path: {{ .Values.scep.raKey.key }}
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "step-ca.fullname" . }}-scep-ra
         {{- end }}
         - name: tmp
           emptyDir: {}

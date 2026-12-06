@@ -165,8 +165,8 @@ the same key.
 **The RA key can't be in AWS KMS**, whatever the CA's key types. Devices encrypt with RSA
 PKCS#1 v1.5, which AWS KMS can't decrypt (it only supports RSA-OAEP), and a KMS key can't both
 decrypt and sign. That includes the intermediate key: don't rely on step-ca's default of using the
-intermediate for SCEP. Give every SCEP provisioner its own RA key instead, mounted into step-ca by
-the chart (`scep.raKey`) and referenced by path:
+intermediate for SCEP. Give every SCEP provisioner its own RA key instead, mounted into step-ca from
+Secrets Manager by the chart (`scep.raKey`) and referenced by path:
 `--scep-decrypter-key-uri "softkms:path=/etc/step-ca/scep/ra.key"`.
 
 After adding a SCEP provisioner, restart step-ca: it registers `/scep/<provisioner>` only when it

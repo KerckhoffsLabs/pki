@@ -14,7 +14,8 @@ the super admin "step". See docs/administration.md.
 {{- if .Values.scep.enabled }}
 
 SCEP is on. Devices enroll through svc/{{ include "step-ca.fullname" . }}-scep (HTTP listener: /scep and /crl only).
-Create the SCEP provisioner with the mounted RA key:
+The RA key comes from the Secrets Manager secret {{ .Values.scep.raKey.secretsManager.secret }}: step-ca
+doesn't start until it can read it. Create the SCEP provisioner with the mounted RA key:
   --scep-decrypter-key-uri "softkms:path=/etc/step-ca/scep/{{ .Values.scep.raKey.key }}"
 then restart step-ca, which registers /scep/<provisioner> only at startup:
   kubectl -n {{ .Release.Namespace }} rollout restart deployment/{{ include "step-ca.fullname" . }}

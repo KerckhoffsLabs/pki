@@ -46,7 +46,7 @@ account emulated by Floci; only the values differ.
 | Private keys | AWS KMS, created by `terraform/step-ca` | the one-time [PKI setup](pki-setup.md) |
 | Provisioners and admins | PostgreSQL | admins, at runtime ([administration.md](administration.md)) |
 | Database password | Kubernetes Secret, given to step-ca as `PGPASSWORD` | you, outside the chart |
-| SCEP RA key (Intune only) | AWS Secrets Manager, synced to a Kubernetes Secret mounted read-only into step-ca | you, outside the chart ([intune.md](intune.md)) |
+| SCEP RA key (Intune only) | AWS Secrets Manager (secret created by `terraform/step-ca`), mounted read-only into step-ca by the Secrets Store CSI Driver | you, with the AWS CLI ([intune.md](intune.md)) |
 | Bridge secrets (Intune only) | Kubernetes Secret: Entra client secret, webhook secrets | you, outside the chart |
 | AWS access | IAM role through EKS Pod Identity | `terraform/step-ca` |
 | AWS resources (cluster, keys, roles, database) | Terraform state in S3 | `terraform apply`, the same code locally and in production |
@@ -70,8 +70,8 @@ everything else works.
   so the keys stay inside the emulator). No `step ca init` with file keys, no exported keys.
 - **The SCEP RA key is the one private key outside KMS, by design.** AWS KMS can't decrypt what
   SCEP devices send, so this key can't be in it. It isn't a CA key (it can't issue certificates),
-  it lives in AWS Secrets Manager and a mounted Kubernetes Secret, and never in Git, Helm values or
-  the database. No other key may follow it out of KMS. Why and how: [intune.md](intune.md).
+  it lives in AWS Secrets Manager, from which the Secrets Store CSI Driver mounts it into step-ca's
+  pod only, and never in a Kubernetes Secret, Git, Helm values, Terraform's state or the database. No other key may follow it out of KMS. Why and how: [intune.md](intune.md).
 - **No secret in Git, in a ConfigMap or in Helm values.** That covers the database password, AWS
   credentials and admin provisioner passwords. Secrets live in Kubernetes Secrets (or come from the
   pod's IAM role) and are only referenced by the chart.
@@ -111,7 +111,7 @@ Not covered (yet):
 | Load balancer targets | The node (`instance`, NodePorts) | The pods (`ip`) |
 | Image | Built locally, pushed to Floci's ECR (`step-ca:dev`) | `ghcr.io/<owner>/<repo>/step-ca:<version>` |
 | Intune (optional) | Intune mock (`docs/dev/intune-mock.yaml`) | Entra ID and Intune |
-| SCEP RA key | Secret created with `kubectl` | Secrets Manager, synced by External Secrets |
+| SCEP RA key | Floci's Secrets Manager, mounted by the Secrets Store CSI Driver | Secrets Manager, mounted by the Secrets Store CSI Driver |
 | Bridge certificate | Issued by hand from the local CA | cert-manager with step-issuer, from step-ca |
 
 ### Why Floci

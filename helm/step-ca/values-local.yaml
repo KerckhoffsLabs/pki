@@ -46,12 +46,10 @@ db:
     key: password
 
 # SCEP for the Intune walkthrough (docs/local-development.md, "SCEP with the Intune mock"). Uncomment
-# the three `enabled` lines below when you get there, not before: they need the RA key Secret and
-# the load balancer's certificate.
+# the three `enabled` lines below when you get there, not before: they need the RA key in Secrets
+# Manager (step-ca/scep-ra-key, the default of scep.raKey) and the load balancer's certificate.
 scep:
   # enabled: true
-  raKey:
-    existingSecret: step-ca-scep-ra
   service:
     type: NodePort
 

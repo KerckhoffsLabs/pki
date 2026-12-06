@@ -6,12 +6,13 @@ whole flow locally without Microsoft first, see
 [local-development.md](local-development.md#scep-with-the-intune-mock).
 
 > This guide hasn't been run against AWS and a real Intune tenant yet. The enrollment flow itself
-> (RA key mounted from a Secret, the SCEP-only Service, the provisioner and webhooks, the bridge
+> (the SCEP-only Service, the provisioner and webhooks, the bridge
 > chart with mTLS, the bridge's certificate from cert-manager and step-issuer, renewed and reloaded
 > without a restart) has been run end to end on minikube with the Intune mock, and the local
-> walkthrough (everything but cert-manager and step-issuer) again on Floci's emulated EKS. Not run
-> yet: Secrets Manager and External Secrets, ACM and the ALB on AWS (the ALB has run on Floci), the
-Entra app and the Intune profiles.
+> walkthrough (everything but cert-manager and step-issuer) again on Floci's emulated EKS, with the
+> RA key mounted from Floci's Secrets Manager by the Secrets Store CSI Driver. Not run yet on AWS:
+> Secrets Manager with the CSI driver, ACM and the ALB (both have run on Floci), the Entra app and
+> the Intune profiles.
 > Expect to adjust details on the first run.
 
 ## How it works
@@ -60,9 +61,11 @@ KMS, and the [design rules](architecture.md#design-rules) make this exception ex
   If it leaked, an attacker could read captured enrollment requests (the challenges in them are
   one-time and checked by Intune per device) and pose as the SCEP server, but every certificate
   they handed out would fail to chain to the root. Rotating the RA key ends both.
-- It's stored in **AWS Secrets Manager** (encrypted with KMS, access controlled by IAM), synced
-  into a Kubernetes Secret, and mounted read-only into step-ca. It's never in Git, in Helm values,
-  or in the step-ca database: the provisioner only stores the file's path.
+- It's stored in **AWS Secrets Manager** (encrypted with KMS, access controlled by IAM). The
+  **Secrets Store CSI Driver** reads it with step-ca's own role when step-ca's pod starts and mounts
+  it read-only, in memory, into that pod only. No Kubernetes Secret holds it. It's never in Git, in
+  Helm values, in Terraform's state or in the step-ca database: the provisioner only stores the
+  file's path.
 
 **Devices reach a SCEP-only endpoint.** step-ca serves SCEP on a second, plain-HTTP listener that
 answers only `/scep/...` and `/crl` (the certificate revocation list), never the admin API. The
@@ -99,9 +102,16 @@ the ALB routes by path, which a network load balancer can't.
   `kubernetes.io/role/elb=1` on public subnets for an internet-facing load balancer,
   `kubernetes.io/role/internal-elb=1` on private ones for an internal one.
 - In the cluster:
-  - [External Secrets Operator](https://external-secrets.io/), with a `SecretStore` (or
-    `ClusterSecretStore`) for AWS Secrets Manager in `$NAMESPACE`. You can also create the
-    Kubernetes Secret yourself; see step 1.
+  - The [Secrets Store CSI Driver](https://secrets-store-csi-driver.sigs.k8s.io/) and its
+    [AWS provider](https://github.com/aws/secrets-store-csi-driver-provider-aws), which mount the
+    RA key into step-ca. The provider's chart installs both:
+
+    ```bash
+    helm repo add aws-secrets-manager https://aws.github.io/secrets-store-csi-driver-provider-aws
+    helm install secrets-provider-aws aws-secrets-manager/secrets-store-csi-driver-provider-aws \
+      -n kube-system --version 3.2.0
+    ```
+
   - [cert-manager](https://cert-manager.io/docs/installation/helm/) and Smallstep's
     [step-issuer](https://github.com/smallstep/step-issuer), for the bridge's certificate (step 4).
 - In Microsoft Entra ID, an **app registration** for the bridge with the application permissions
@@ -142,46 +152,26 @@ step certificate create "Intune SCEP RA" ra.crt ra.key --template ra.tpl \
 ```
 
 The key is written unencrypted on purpose: step-ca reads it without a password, and its protection
-is Secrets Manager, the Kubernetes Secret and the read-only mount. Store it in Secrets Manager, then
-delete the local copy. (Without External Secrets Operator, first create the Kubernetes Secret from
-the file: `kubectl -n $NAMESPACE create secret generic step-ca-scep-ra --from-file=ra.key=ra.key`.)
+is Secrets Manager, IAM and the read-only, in-memory mount.
+
+`terraform/step-ca` creates the secret, `step-ca/scep-ra-key`, and lets the step-ca role read it,
+and nothing else: set `scep_enabled = true` in your tfvars and apply, as in
+[pki-setup.md](pki-setup.md#2-create-the-kms-keys). Terraform never holds the key itself: store it
+with the AWS CLI, then delete the local copy:
 
 ```bash
-aws secretsmanager create-secret --name step-ca/scep-ra-key \
-  --description "step-ca SCEP RA key" --secret-string file://ra.key
+aws secretsmanager put-secret-value --secret-id step-ca/scep-ra-key --secret-string file://ra.key
 shred -u ra.key
 ```
 
 Keep `ra.crt`: it's public, and you need it in step 3.
 
-Sync it into the Secret the chart mounts. With External Secrets Operator (replace `aws-secrets` with
-your store's name):
+The chart mounts it at `/etc/step-ca/scep/ra.key` (`scep.raKey`). The file is owned by root and
+readable by all, because the CSI driver can't give it step-ca's group; only step-ca runs in the pod.
 
-```bash
-kubectl -n $NAMESPACE apply -f - <<'EOF'
-apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata:
-  name: step-ca-scep-ra
-spec:
-  refreshInterval: 1h
-  secretStoreRef:
-    kind: SecretStore
-    name: aws-secrets
-  target:
-    name: step-ca-scep-ra
-  data:
-    - secretKey: ra.key
-      remoteRef:
-        key: step-ca/scep-ra-key
-EOF
-kubectl -n $NAMESPACE get secret step-ca-scep-ra
-```
-
-The store's IAM role needs `secretsmanager:GetSecretValue` on that secret only.
-
-If this Secret is missing, step-ca still starts, but the SCEP provisioner fails to load and SCEP is
-unavailable until the Secret is back and step-ca restarts.
+If the secret is missing or has no value, or the step-ca role can't read it, **step-ca doesn't
+start at all**: its pod waits in `ContainerCreating`, with a `FailedMount` event. A CSI volume
+can't be optional.
 
 ## 2. Turn on SCEP, the CRL and the PKI hostname
 
@@ -286,8 +276,8 @@ kubectl -n $NAMESPACE create secret generic step-intune-secrets \
 unset CLIENT_SECRET VALIDATE_SECRET NOTIFY_SECRET
 ```
 
-Like the RA key, you can keep these in Secrets Manager and sync them with an `ExternalSecret`
-instead; only the Secret's name and keys matter to the chart.
+You can also keep these in Secrets Manager and sync them into the Secret with a tool such as External
+Secrets Operator; only the Secret's name and keys matter to the bridge's chart.
 
 ## 4. The bridge's TLS certificate
 
@@ -491,21 +481,23 @@ need a CRL signed by the root key, which this setup doesn't publish.
 
 | What | When | How |
 | --- | --- | --- |
-| RA key and certificate | Before `ra.crt` expires (1 year) | Repeat step 1, storing the key with `aws secretsmanager put-secret-value`. Sync it now (`kubectl -n $NAMESPACE annotate externalsecret step-ca-scep-ra force-sync=$(date +%s) --overwrite`) and wait up to a minute for the mounted file to change: step-ca checks the certificate against the mounted key. Then run `step ca provisioner update intune --scep-decrypter-certificate-file ra.crt` and restart step-ca. SCEP is unavailable between the sync and the update. Devices get the new RA certificate from GetCACert. |
+| RA key and certificate | Before `ra.crt` expires (1 year) | Repeat step 1, which stores the new key with `put-secret-value`. Restart step-ca, which mounts the new key only when it starts. Then run `step ca provisioner update intune --scep-decrypter-certificate-file ra.crt` (step-ca checks the certificate against the mounted key) and restart step-ca again. SCEP is unavailable between the first restart and the update. Devices get the new RA certificate from GetCACert. |
 | Bridge certificate | cert-manager renews it every 60 days | Nothing: the bridge reloads it within a minute or two (step 4). |
 | Webhook secrets | If exposed | Remove and re-add the webhooks (`step ca provisioner webhook remove intune intune-challenge`, then the `add` command from step 3; same for `intune-notify`), which prints new secrets. Update `step-intune-secrets` and restart the bridge. Enrollments fail meanwhile. The provisioner's random `--challenge` (step 3) is what keeps them from succeeding without Intune while the challenge webhook is gone: check it's set first (`step ca provisioner list` shows `"challenge"` redacted, not absent). |
 | Entra client secret | Before it expires in Entra | Create a new one in Entra, update `step-intune-secrets`, restart the bridge. |
 
 Restarts are needed because step-ca and the bridge read these files and variables when they start;
-a changed Secret alone doesn't restart them. The bridge's TLS certificate is the exception.
+a changed secret alone doesn't restart them. The bridge's TLS certificate is the exception.
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 | --- | --- |
 | SCEP endpoint doesn't answer, or `404` on GetCACaps/GetCACert | step-ca wasn't restarted after adding the provisioner (step 6). |
-| `helm upgrade` fails: `scep.raKey.existingSecret is required` | Set the RA key Secret in the values (step 2). |
-| step-ca log: SCEP provisioner `failed creating decrypter` at startup | The `step-ca-scep-ra` Secret is missing or holds another key than `ra.crt` (step 1). Fix it, then restart step-ca. |
+| `helm upgrade` fails: `scep.raKey.secretsManager.secret is required` | Name the RA key's secret in the values, or leave the default, `step-ca/scep-ra-key` (step 2). |
+| step-ca pod stuck in `ContainerCreating`, event `FailedMount ... Failed fetching secret` | The RA key's secret doesn't exist or has no value, or the step-ca role can't read it: apply `terraform/step-ca` with `scep_enabled = true` and store the key (step 1). |
+| step-ca pod stuck in `ContainerCreating`, event `driver name secrets-store.csi.k8s.io not found` | The Secrets Store CSI Driver isn't installed (prerequisites). |
+| step-ca log: SCEP provisioner `failed creating decrypter` at startup | The secret holds another key than `ra.crt` (step 1). Fix it, then restart step-ca. |
 | `provisioner add` fails with `failed creating decrypter` | The RA key isn't mounted (SCEP off in the chart) or isn't the key of `ra.crt`. |
 | Bridge log: `discovery returned HTTP 401` | The Entra app lacks Graph `Application.Read.All`, or admin consent hasn't propagated. |
 | `kubectl get stepissuer` not Ready, step-issuer log: `error decrypting provisioner key with provided password` | `step-issuer-password` doesn't hold the exact password: a `--from-file` Secret keeps the file's trailing newline. Create it with `--from-literal` as in step 4. |
