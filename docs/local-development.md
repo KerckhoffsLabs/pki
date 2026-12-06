@@ -20,7 +20,9 @@ passwords are written to a working directory.
 
 - **Docker**, with the Compose plugin (`docker compose version`). Floci starts the cluster and the
   database as containers of its own, through the Docker socket, and the cluster runs privileged.
-  Rootless Docker and Podman don't work. Tested on Linux with Docker Engine.
+  Rootless Docker and Podman don't work. **Linux only**: your machine reaches the emulated load
+  balancers directly on Floci's Docker networks, which Docker Desktop (macOS, Windows) doesn't
+  allow. Tested with Docker Engine.
 - About 1 GiB of free memory for Floci, the cluster and the database.
 - `kubectl`.
 - The tools pinned in the repository's `mise.toml` (terraform, helm, step, step-kms-plugin, aws
@@ -30,7 +32,7 @@ passwords are written to a working directory.
   mise install
   ```
 
-- `jq` and `openssl`.
+- `jq`, `openssl` and `dig`, and `sudo` to add the load balancers' names to `/etc/hosts`.
 
 ## 1. Start Floci
 
@@ -129,6 +131,26 @@ kubectl create namespace $NAMESPACE
 kubectl config set-context --current --namespace $NAMESPACE
 ```
 
+Install the **AWS Load Balancer Controller**, as in production (production-aws.md, "The EKS
+cluster"): it creates step-ca's load balancers. `terraform/eks` created its role. Floci's subnets
+don't carry the load balancer tags production's prerequisites ask for, so tag them first:
+
+```bash
+for subnet in $(echo "$TF_VAR_subnet_ids" | jq -r '.[]'); do
+  aws ec2 create-tags --resources $subnet \
+    --tags Key=kubernetes.io/role/internal-elb,Value=1 Key=kubernetes.io/role/elb,Value=1
+done
+VPC_ID=$(aws eks describe-cluster --name $CLUSTER --query cluster.resourcesVpcConfig.vpcId --output text)
+helm repo add eks https://aws.github.io/eks-charts
+helm install aws-load-balancer-controller eks/aws-load-balancer-controller -n kube-system \
+  --version 3.7.1 --set clusterName=$CLUSTER --set region=$AWS_REGION --set vpcId=$VPC_ID \
+  --set serviceAccount.name=aws-load-balancer-controller
+kubectl -n kube-system rollout status deployment/aws-load-balancer-controller
+```
+
+Floci's load balancers reach the cluster's node, not its pods: the local values target NodePorts
+(`instance` targets) where production targets pod IPs.
+
 ## 4. Create step-ca's AWS resources
 
 This is step 2 of [pki-setup.md](pki-setup.md), done here: `terraform/step-ca` creates the CA's KMS
@@ -215,19 +237,27 @@ step-ca got its AWS credentials from EKS Pod Identity, as in production (the cou
 kubectl get pod -l app.kubernetes.io/name=step-ca -o yaml | grep -c eks-pod-identity-token
 ```
 
-## 7. Get a test certificate
-
-Reach the CA from your machine:
+The controller gives the `step-ca` Service an internal Network Load Balancer, as in production,
+which passes TLS straight to step-ca. Floci gives each load balancer addresses of its own on its
+Docker network, which your machine reaches, and answers for their names on its own address. Name
+it `ca.kerckhoffslabs.local`, one of the CA's `dnsNames` in the local values, in `/etc/hosts`:
 
 ```bash
-kubectl port-forward svc/step-ca 9443:443 &
+until LB=$(kubectl get service step-ca -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'); \
+  [ -n "$LB" ]; do sleep 5; done
+FLOCI_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "floci_default").IPAddress}}' floci)
+echo "$(dig +short @$FLOCI_IP $LB | head -1) ca.kerckhoffslabs.local" | sudo tee -a /etc/hosts
 ```
+
+The addresses change with every new environment: [Cleanup](#cleanup) removes the line.
+
+## 7. Get a test certificate
 
 Use a separate `step` configuration for this CA, so your personal `~/.step` stays untouched:
 
 ```bash
 export STEPPATH=~/step-ca-local/.step
-step ca bootstrap --ca-url https://localhost:9443 \
+step ca bootstrap --ca-url https://ca.kerckhoffslabs.local \
   --fingerprint "$(step certificate fingerprint $PKI/root_ca.crt)"
 step ca health
 ```
@@ -254,8 +284,9 @@ Next: [administration.md](administration.md) shows how to add admins and provisi
 This runs the whole Intune enrollment flow locally, without Microsoft: step-ca's SCEP provisioner,
 the scep-intune bridge (`helm/step-intune`), and the **Intune mock** (`docs/dev/intune-mock.yaml`)
 standing in for Entra ID and Intune. A SCEP client (`scepclient`, pinned in `mise.toml`) plays the
-device. It's the production setup from [intune.md](intune.md), except for the mock, the
-certificates issued by hand and the Secrets created with `kubectl`.
+device, from your machine, through the PKI hostname `pki.kerckhoffslabs.local`. It's the
+production setup from [intune.md](intune.md), except for the mock, the certificates issued by hand
+and the Secrets created with `kubectl`.
 
 **The CA keys must be RSA** (Windows and Intune require it). If you created the PKI with the
 ECDSA defaults, start over with RSA: follow [Cleanup](#cleanup) to remove everything, then redo
@@ -312,6 +343,17 @@ for name in step-intune intune-mock; do
 done
 ```
 
+The load balancer's TLS certificate, for the PKI hostname, in Floci's ACM as in production:
+
+```bash
+step certificate create pki.kerckhoffslabs.local pki.crt pki.key --profile leaf \
+  --san pki.kerckhoffslabs.local \
+  --ca intermediate_ca.crt --ca-kms "$KMS" --ca-key "$INT_KEY_URI" \
+  --kty RSA --size 2048 --not-after 2160h --no-password --insecure
+CERT_ARN=$(aws acm import-certificate --certificate fileb://pki.crt --private-key fileb://pki.key \
+  --certificate-chain fileb://intermediate_ca.crt --query CertificateArn --output text)
+```
+
 ### 3. Turn on SCEP in step-ca
 
 Put the RA key and the TLS certificates in Secrets:
@@ -322,14 +364,28 @@ kubectl create secret tls step-intune-tls --cert=step-intune.crt --key=step-intu
 kubectl create secret tls intune-mock-tls --cert=intune-mock.crt --key=intune-mock.key
 ```
 
-From the repository root, turn SCEP on: in `helm/step-ca/values-local.yaml`, uncomment
-`enabled: true` under `scep:` (the file already names the RA key Secret). Keeping it in the file,
-rather than in a `--set`, means later upgrades with that file keep SCEP on.
+From the repository root, turn SCEP on: in `helm/step-ca/values-local.yaml`, uncomment the three
+`enabled: true` lines, under `scep:`, `ingress:` and `crl:`. They publish SCEP over HTTPS and the
+certificate revocation list over HTTP on `pki.kerckhoffslabs.local`, through an Application Load
+Balancer, as in production ([intune.md](intune.md#2-turn-on-scep-the-crl-and-the-pki-hostname)).
+The CRL's address, `idpURL`, comes from that hostname: `http://pki.kerckhoffslabs.local/crl`.
+Keeping them in the file, rather than in `--set` flags, means later upgrades with that file keep
+SCEP on. Give the load balancer its certificate:
 
 ```bash
-helm upgrade step-ca helm/step-ca --reset-then-reuse-values -f helm/step-ca/values-local.yaml
+helm upgrade step-ca helm/step-ca --reset-then-reuse-values -f helm/step-ca/values-local.yaml \
+  --set-string "ingress.annotations.alb\.ingress\.kubernetes\.io/certificate-arn=$CERT_ARN"
 kubectl rollout status deployment/step-ca
-kubectl get service step-ca-scep
+```
+
+The two Ingresses, `step-ca-scep` and `step-ca-crl`, share one load balancer. Name it in
+`/etc/hosts`, as for the CA:
+
+```bash
+until ALB=$(kubectl get ingress step-ca-scep -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'); \
+  [ -n "$ALB" ]; do sleep 5; done
+FLOCI_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "floci_default").IPAddress}}' floci)
+echo "$(dig +short @$FLOCI_IP $ALB | head -1) pki.kerckhoffslabs.local" | sudo tee -a /etc/hosts
 ```
 
 ### 4. Start the mock
@@ -341,13 +397,28 @@ kubectl rollout status deployment/intune-mock
 
 ### 5. Add the SCEP provisioner and the webhooks
 
-With `kubectl port-forward svc/step-ca 9443:443` running (restart it: the step-ca pod changed) and
-`STEPPATH` set as in step 7 of the main walkthrough, from `~/step-ca-local`. Each command asks for
-the `admin` provisioner's password:
+With `STEPPATH` set as in step 7 of the main walkthrough, from `~/step-ca-local`. Each command asks for
+the `admin` provisioner's password. The certificate template is step-ca's default one plus the
+CRL's address, as in [intune.md](intune.md#3-scep-provisioner-and-webhooks): the same as the
+CRL's own, `idpURL`.
 
 ```bash
+cat > scep.tpl <<EOF
+{
+  "subject": {{ toJson .Subject }},
+  "sans": {{ toJson .SANs }},
+{{- if typeIs "*rsa.PublicKey" .Insecure.CR.PublicKey }}
+  "keyUsage": ["keyEncipherment", "digitalSignature"],
+{{- else }}
+  "keyUsage": ["digitalSignature"],
+{{- end }}
+  "extKeyUsage": ["serverAuth", "clientAuth"],
+  "crlDistributionPoints": ["http://pki.kerckhoffslabs.local/crl"]
+}
+EOF
 step ca provisioner add intune --type SCEP \
   --challenge "$(openssl rand -hex 32)" \
+  --x509-template scep.tpl \
   --include-root --encryption-algorithm-identifier 2 \
   --scep-decrypter-certificate-file ra.crt \
   --scep-decrypter-key-uri "softkms:path=/etc/step-ca/scep/ra.key"
@@ -394,16 +465,19 @@ kubectl rollout restart deployment/step-ca
 kubectl rollout status deployment/step-ca
 ```
 
-Restart the `svc/step-ca` port-forward too: it was attached to the old pod.
-
 ### 8. Enroll
 
-Reach the SCEP Service and the mock from your machine:
+Check the PKI hostname's routes. Each line prints a status code: `200` for SCEP over HTTPS and the
+CRL over HTTP, `404` for the rest, which the load balancer refuses itself:
 
 ```bash
-kubectl port-forward svc/step-ca-scep 8080:80 &
-kubectl port-forward svc/intune-mock 8443:8443 &
-curl -s "http://localhost:8080/scep/intune?operation=GetCACaps"
+cd ~/step-ca-local
+for url in "https://pki.kerckhoffslabs.local/scep/intune?operation=GetCACaps" \
+  http://pki.kerckhoffslabs.local/crl \
+  "http://pki.kerckhoffslabs.local/scep/intune?operation=GetCACaps" \
+  https://pki.kerckhoffslabs.local/crl https://pki.kerckhoffslabs.local/admin/provisioners; do
+  curl -s --cacert root_ca.crt -o /dev/null -w "%{http_code} $url\n" "$url"
+done
 ```
 
 The mock decides from the challenge: `reject-...` is refused, anything else is accepted. A valid
@@ -411,13 +485,20 @@ enrollment:
 
 ```bash
 mkdir -p ~/step-ca-local/device && cd ~/step-ca-local/device
-scepclient -server-url http://localhost:8080/scep/intune -challenge ok-1234 \
+SSL_CERT_FILE=../root_ca.crt scepclient -server-url https://pki.kerckhoffslabs.local/scep/intune \
+  -challenge ok-1234 \
   -private-key device.key -certificate device.crt -cn laptop-01 -key-encipherment-selector
 cat device.crt ../intermediate_ca.crt > chain.crt
 step certificate verify chain.crt --roots ../root_ca.crt && echo OK
 ```
 
-`scepclient` saves the certificate alone; the intermediate completes the chain.
+`SSL_CERT_FILE` makes `scepclient` trust the local root for HTTPS. It saves the certificate
+alone; the intermediate completes the chain. It carries the
+CRL's address:
+
+```bash
+openssl x509 -in device.crt -noout -ext crlDistributionPoints
+```
 
 A refused one ends with `PKCSReq (19) request failed, failInfo: badRequest (2)` and no
 certificate. Run it in an empty directory: `scepclient` reuses a `csr.pem` left in the current
@@ -425,17 +506,42 @@ one.
 
 ```bash
 mkdir -p ~/step-ca-local/device-bad && cd ~/step-ca-local/device-bad
-scepclient -server-url http://localhost:8080/scep/intune -challenge reject-1234 \
+SSL_CERT_FILE=../root_ca.crt scepclient -server-url https://pki.kerckhoffslabs.local/scep/intune \
+  -challenge reject-1234 \
   -private-key device.key -certificate device.crt -cn laptop-02 -key-encipherment-selector
 ```
 
 See what "Intune" received: the validation of both challenges, and the success notification with
-the thumbprint of `device.crt`:
+the thumbprint of `device.crt`. The mock is only reachable inside the cluster, so ask from a pod
+(`-k`: the pod doesn't have the local root), and read its output once it's done:
 
 ```bash
-curl -s --cacert ../root_ca.crt --resolve intune-mock.$NAMESPACE.svc:8443:127.0.0.1 \
-  https://intune-mock.$NAMESPACE.svc:8443/_mock/requests | jq -c '.[] | {kind, challenge, thumbprint}'
+kubectl run mock-requests --restart=Never --image=curlimages/curl -- \
+  -sk https://intune-mock.$NAMESPACE.svc:8443/_mock/requests
+kubectl wait pod/mock-requests --for=jsonpath='{.status.phase}'=Succeeded
+kubectl logs mock-requests | jq -c '.[] | {kind, challenge, thumbprint}'
+kubectl delete pod mock-requests
 ```
+
+### 9. Revoke
+
+Revoke `device.crt`. step-ca asks for a provisioner and its password: pick `admin`.
+
+```bash
+cd ~/step-ca-local/device
+SERIAL=$(step certificate inspect device.crt --format json | jq -r .serial_number)
+step ca revoke --reason "test" $SERIAL
+curl -fsS http://pki.kerckhoffslabs.local/crl | openssl crl -inform DER -out crl.pem
+openssl crl -in crl.pem -noout -text | grep -A1 'Serial Number'
+openssl x509 -in device.crt -noout -serial
+openssl verify -crl_check -CRLfile crl.pem -CAfile ../root_ca.crt -untrusted ../intermediate_ca.crt \
+  device.crt
+```
+
+The CRL, published again at the revocation, lists the certificate's serial number: the third
+command prints the same one. The last checks the certificate the way a relying party would, with
+the CRL, and fails with `certificate revoked`. Run before the revocation, it prints `device.crt:
+OK`: the CRL's address matches the certificate's, so the CRL applies to it.
 
 To clean up this part: `helm uninstall step-intune`, `kubectl delete -f docs/dev/intune-mock.yaml`,
 and delete the three Secrets.
@@ -469,8 +575,8 @@ Provisioners and admins are **not** in the values: they live in the database and
 
 ## Stopping and starting
 
-Stop Floci, then the containers it started (Floci 2.6.0 stops the database when it stops, but not
-the cluster or the registry):
+Stop Floci, then the containers it started (Floci stops the database when it stops, but not the
+cluster, the registry or the load balancers):
 
 ```bash
 docker compose -f docs/dev/compose.yaml stop
@@ -483,7 +589,8 @@ Starting Floci is enough to bring them all back, with their data:
 docker compose -f docs/dev/compose.yaml start
 ```
 
-The pods restart with the cluster. Everything is kept in Docker volumes: the AWS resources and CA
+The pods restart with the cluster, and the load balancers keep their addresses, so the
+`/etc/hosts` lines stay valid. Everything is kept in Docker volumes: the AWS resources and CA
 keys in `floci_floci-data`, the cluster, the database and the registry in `floci-aws-*` volumes.
 
 ## Troubleshooting
@@ -497,18 +604,26 @@ keys in `floci_floci-data`, the cluster, the database and the registry in `floci
 | step-ca can't connect to the database: certificate verification fails | The `rds-ca-bundle` ConfigMap doesn't hold Floci's CA (step 6). |
 | Log: `password authentication failed` | The `step-ca-db` Secret doesn't hold the password of the database's `stepca` role. |
 | Log: `error creating first provisioner` / password prompt | `bootstrapAdmin.provisioner` is missing or isn't valid JSON. |
+| step-ca log: `http: TLS handshake error from ...: EOF` every few seconds | The load balancer's TCP health checks, which open a connection and close it. Harmless; production's load balancer does the same. |
 | Pod in `CrashLoopBackOff`, log: `error connecting to PostgreSQL database` | The database is down (`aws rds describe-db-instances`). step-ca keeps restarting and recovers on its own once it's back, though Kubernetes waits longer between retries the longer the outage lasts. |
 
 ## Cleanup
 
 ```bash
-helm uninstall step-ca
+helm uninstall step-intune step-ca --ignore-not-found
+until [ "$(aws elbv2 describe-load-balancers --query 'length(LoadBalancers)')" = 0 ]; do sleep 5; done
+helm uninstall aws-load-balancer-controller -n kube-system
+sudo sed -i '/ \(ca\|pki\)\.kerckhoffslabs\.local$/d' /etc/hosts
 ```
+
+Uninstalling step-ca deletes its Service and Ingresses, and the controller then deletes their load
+balancers: wait for it before removing the controller, or the load balancers stay behind.
 
 To remove everything, including the CA keys: destroy step-ca's AWS resources then the cluster,
 stop Floci and delete its volumes, then the working directory.
 
 ```bash
+cd $REPO
 terraform -chdir=$REPO/terraform/step-ca state rm aws_kms_key.intermediate 'aws_kms_key.root[0]'
 terraform -chdir=$REPO/terraform/step-ca destroy -var-file=$TF_ENV.tfvars
 terraform -chdir=$REPO/terraform/eks destroy -var-file=$TF_ENV.tfvars

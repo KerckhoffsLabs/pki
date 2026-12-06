@@ -262,8 +262,7 @@ kubectl -n $NAMESPACE get pod -l app.kubernetes.io/name=step-ca -o yaml | grep -
 A count of 0 means the Pod Identity association doesn't match the namespace and ServiceAccount
 (step 2), so step-ca can't reach KMS.
 
-From a machine that can reach the load balancer (inside the VPC, for an internal one) or through
-`kubectl port-forward`:
+From a machine that can reach the load balancer (inside the VPC, for an internal one):
 
 ```bash
 export STEPPATH=~/.step-prod

@@ -77,6 +77,24 @@
           }
         }
       }
+    },
+    "ingress": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "host": {"type": "string", "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?\\.)*[a-z0-9]([-a-z0-9]*[a-z0-9])?$|^$"},
+        "className": {"type": "string", "minLength": 1},
+        "targetType": {"type": "string", "enum": ["ip", "instance"]},
+        "annotations": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
+    "crl": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "idpURL": {"type": "string", "pattern": "^(https?://.+)?$"},
+        "cacheDuration": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$"}
+      }
     }
   }
 }

@@ -1,0 +1,65 @@
+suite: crl
+templates:
+  - templates/configmap-config.yaml
+  - templates/service-scep.yaml
+  - templates/deployment.yaml
+  - templates/configmap-certs.yaml
+values:
+  - values/minimal.yaml
+tests:
+  - it: is off by default
+    template: templates/configmap-config.yaml
+    asserts:
+      - notMatchRegex: {path: 'data["ca.json"]', pattern: '"crl"'}
+
+  - it: generates the CRL, again on every revocation, naming its own address
+    template: templates/configmap-config.yaml
+    set: {crl.enabled: true, crl.idpURL: "http://scep.example.test/crl", scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - matchRegex: {path: 'data["ca.json"]', pattern: '"crl": \{\s*"cacheDuration": "24h",\s*"enabled": true,\s*"generateOnRevoke": true,\s*"idpURL": "http://scep.example.test/crl"\s*\}'}
+
+  - it: requires the CRL's address without a PKI hostname
+    # Every template fails; helm stops at the first one it renders, the deployment.
+    template: templates/deployment.yaml
+    set: {crl.enabled: true, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - failedTemplate:
+          errorMessage: "crl.idpURL is required with crl.enabled, unless ingress.host gives it (http://<host>/crl): the CRL's address, the same as in the SCEP certificate template (docs/intune.md)"
+
+  - it: uses the given CRL lifetime
+    template: templates/configmap-config.yaml
+    set: {crl.enabled: true, crl.idpURL: "http://scep.example.test/crl", crl.cacheDuration: 72h, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - matchRegex: {path: 'data["ca.json"]', pattern: '"cacheDuration": "72h"'}
+
+  - it: needs SCEP, whose Service publishes /crl
+    # Every template fails; helm stops at the first one it renders, the deployment.
+    template: templates/deployment.yaml
+    set: {crl.enabled: true}
+    asserts:
+      - failedTemplate:
+          errorMessage: "crl.enabled needs scep.enabled: the CRL is published on the SCEP Service (docs/intune.md)"
+
+  - it: takes the CRL's address from the PKI hostname
+    template: templates/configmap-config.yaml
+    set: {crl.enabled: true, ingress.enabled: true, ingress.host: pki.example.test, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - matchRegex: {path: 'data["ca.json"]', pattern: '"idpURL": "http://pki.example.test/crl"'}
+
+  - it: keeps an explicit CRL address over the hostname's
+    template: templates/configmap-config.yaml
+    set: {crl.enabled: true, crl.idpURL: "http://crl.example.test/crl", ingress.enabled: true, ingress.host: pki.example.test, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - matchRegex: {path: 'data["ca.json"]', pattern: '"idpURL": "http://crl.example.test/crl"'}
+
+  - it: rejects a CRL lifetime step-ca can't parse
+    template: templates/configmap-config.yaml
+    set: {crl.enabled: true, crl.idpURL: "http://scep.example.test/crl", crl.cacheDuration: 1d, scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects a CRL address that isn't a URL
+    template: templates/configmap-config.yaml
+    set: {crl.enabled: true, crl.idpURL: "scep.example.test/crl", scep.enabled: true, scep.raKey.existingSecret: scep-ra}
+    asserts:
+      - failedTemplate: {}
